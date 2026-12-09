@@ -125,10 +125,11 @@ def test_media_preprocessor_extract_and_idempotency(tmp_path: Path, monkeypatch)
 
     def fake_run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
-        if str(audio_out) in cmd:
-            audio_out.write_bytes(b"wav")
-        elif str(thumb_out) in cmd:
-            thumb_out.write_bytes(b"jpg")
+        target = Path(cmd[-1])
+        if target.name.endswith(".wav"):
+            target.write_bytes(b"wav")
+        elif target.name.endswith("thumbnail.tmp.jpg"):
+            target.write_bytes(b"jpg")
         else:
             (frames_dir / "frame_000001.jpg").write_bytes(b"frame1")
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
@@ -266,6 +267,7 @@ async def test_post_videos_success_creates_manifest_and_artefacts(tmp_path: Path
         response = await client.post(
             "/videos",
             files={"file": ("demo.mp4", b"fake-mp4-data", "video/mp4")},
+            data={"authorized": "true"},
         )
 
     assert response.status_code == 201
@@ -307,3 +309,96 @@ async def test_ffmpeg_end_to_end_integration(tmp_path: Path) -> None:
     assert Path(artefacts["audio"]).is_file()
     assert Path(artefacts["thumbnail"]).is_file()
     assert int(artefacts["frame_count"]) >= 3
+
+
+@pytest.mark.asyncio
+async def test_post_videos_requires_explicit_opt_in_authorization(tmp_path: Path) -> None:
+    """Omitting authorized in POST /videos defaults to false and returns 403."""
+    app = create_app(Settings(environment="test", log_level="WARNING", data_dir=tmp_path))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/videos",
+            files={"file": ("clip.mp4", b"dummy", "video/mp4")},
+        )
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_post_videos_chunked_streaming_enforces_size_and_cleans_up(tmp_path: Path) -> None:
+    """Oversized upload aborts during chunked streaming and removes partial job directory."""
+    settings = Settings(
+        environment="test",
+        log_level="WARNING",
+        data_dir=tmp_path,
+        max_upload_mb=1,
+    )
+    app = create_app(settings)
+    oversized = b"x" * (1024 * 1024 + 512)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/videos",
+            files={"file": ("big.mp4", oversized, "video/mp4")},
+            data={"authorized": "true"},
+        )
+
+    assert response.status_code == 413
+    jobs_dir = tmp_path / "jobs"
+    assert not jobs_dir.exists() or list(jobs_dir.iterdir()) == []
+
+
+def test_media_preprocessor_timeout_cleans_up_partial_outputs(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Timed-out FFmpeg commands clean up incomplete temp files and raise MediaProcessingError."""
+    from video_ai.media.processor import MediaProcessingError
+
+    video_file = tmp_path / "sample.mp4"
+    video_file.write_bytes(b"video")
+    audio_out = tmp_path / "media/audio.wav"
+    tmp_audio = tmp_path / "media/audio.tmp.wav"
+
+    def fake_run(cmd: list[str], **kwargs):
+        tmp_audio.parent.mkdir(parents=True, exist_ok=True)
+        tmp_audio.write_bytes(b"partial-wav")
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 1.0))
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    preprocessor = MediaPreprocessor(ffmpeg_timeout_seconds=1.5)
+    with pytest.raises(MediaProcessingError, match="timed out"):
+        preprocessor.extract_audio(video_file, audio_out)
+
+    assert not tmp_audio.exists()
+    assert not audio_out.exists()
+
+
+def test_manifest_store_rejects_traversal_and_supports_cross_process_lock(tmp_path: Path) -> None:
+    """ManifestStore blocks path traversal, enforces UUIDs when enabled, and locks across stores."""
+    from video_ai.ingestion.manifest import InvalidJobIdError
+
+    store = ManifestStore(tmp_path, require_uuid=True)
+    for bad_id in ("../escape", "..", "a/b", "not-a-uuid", ""):
+        with pytest.raises(InvalidJobIdError):
+            store.job_dir(bad_id)
+
+    valid_id = "12345678-1234-5678-1234-567812345678"
+    store_a = ManifestStore(tmp_path, require_uuid=True)
+    store_b = ManifestStore(tmp_path, require_uuid=True)
+
+    store_a.save(
+        JobManifest(
+            media_job_id=valid_id,
+            source_filename="clip.mp4",
+            source_path=str(store_a.job_dir(valid_id) / "raw/clip.mp4"),
+            sha256="abc",
+            authorization=AuthorizationMetadata(authorized=True),
+        )
+    )
+    store_b.update_stage(valid_id, PipelineStage.INGESTION, StageStatus.COMPLETED)
+    loaded = store_a.load(valid_id)
+    assert loaded.stages[PipelineStage.INGESTION].status == StageStatus.COMPLETED
+    assert (tmp_path / ".locks" / f"{valid_id}.lock").is_file()

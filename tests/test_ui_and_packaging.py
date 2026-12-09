@@ -1,6 +1,7 @@
 """Tests for M6 timeline/QA demo UI, job listing, and safe media/frame serving."""
 
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -24,7 +25,7 @@ async def test_ui_homepage_renders(tmp_path: Path) -> None:
     assert "text/html" in response.headers["content-type"]
     assert "Video AI Studio" in response.text
     assert "--bg: #f4f7fb" in response.text
-    assert "authorizedCheck" not in response.text
+    assert "authorizedCheck" in response.text
     assert "/ask" in response.text
 
 
@@ -42,7 +43,7 @@ async def test_list_videos_and_safe_media_frame_serving(tmp_path: Path) -> None:
         assert empty_resp.status_code == 200
         assert empty_resp.json()["total"] == 0
 
-    job_id = "job-ui"
+    job_id = str(uuid4())
     job_dir = store.job_dir(job_id)
     raw_video = job_dir / "raw/demo.mp4"
     kf_path = job_dir / "vision/keyframes/scene_0000_kf_00.jpg"
@@ -140,7 +141,7 @@ async def test_process_video_async_mode_returns_202(tmp_path: Path) -> None:
     store = ManifestStore(tmp_path)
     app.state.manifest_store = store
 
-    job_id = "job-async"
+    job_id = str(uuid4())
     store.save(
         JobManifest(
             media_job_id=job_id,

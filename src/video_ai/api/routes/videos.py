@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from pathlib import Path
+from uuid import UUID
 
 from fastapi import (
     APIRouter,
@@ -25,6 +26,7 @@ from video_ai.indexing.embedders import IndexingError
 from video_ai.indexing.models import RetrievalHit
 from video_ai.indexing.pipeline import IndexingPipeline
 from video_ai.ingestion.manifest import (
+    InvalidJobIdError,
     ManifestNotFoundError,
     ManifestStore,
     compute_overall_status,
@@ -141,19 +143,19 @@ def _resolve_job_file_or_404(job_dir: Path, target: Path, label: str) -> Path:
     return resolved_target
 
 
-def _load_timeline_or_404(store: ManifestStore, media_job_id: str) -> UnifiedTimeline:
+def _load_timeline_or_404(store: ManifestStore, job_id: str) -> UnifiedTimeline:
     try:
-        store.load(media_job_id)
+        store.load(job_id)
+    except InvalidJobIdError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ManifestNotFoundError as exc:
-        raise HTTPException(
-            status_code=404, detail=f"Video job '{media_job_id}' not found."
-        ) from exc
+        raise HTTPException(status_code=404, detail=f"Video job '{job_id}' not found.") from exc
 
-    timeline_path = AlignmentPipeline.artefact_path(store.job_dir(media_job_id))
+    timeline_path = AlignmentPipeline.artefact_path(store.job_dir(job_id))
     if not timeline_path.is_file():
         raise HTTPException(
             status_code=404,
-            detail=f"Timeline has not been generated for video job '{media_job_id}'.",
+            detail=f"Timeline has not been generated for video job '{job_id}'.",
         )
     return UnifiedTimeline.model_validate_json(timeline_path.read_text(encoding="utf-8"))
 
@@ -164,7 +166,10 @@ async def list_videos(request: Request) -> VideoListResponse:
     store = _get_manifest_store(request)
     items: list[VideoSummaryItem] = []
     for job_id in store.list_jobs():
-        manifest = store.load(job_id)
+        try:
+            manifest = store.load(job_id)
+        except ManifestNotFoundError:
+            continue
         items.append(
             VideoSummaryItem(
                 media_job_id=manifest.media_job_id,
@@ -189,15 +194,14 @@ async def list_videos(request: Request) -> VideoListResponse:
 async def upload_video(
     request: Request,
     file: UploadFile = File(...),  # noqa: B008
-    authorized: bool = Form(default=True),
+    authorized: bool = Form(default=False),
     rights_holder: str | None = Form(default=None),
     license_type: str = Form(default="user_owned"),
     consent_note: str | None = Form(default=None),
     preprocess: bool = Form(default=True),
 ) -> VideoIngestResponse:
-    """Upload an authorized video file, create a job manifest, and extract raw streams."""
+    """Upload an explicitly authorized video file, streaming bounded chunks to disk."""
     service = _get_ingestion_service(request)
-    content = await file.read()
     auth = AuthorizationMetadata(
         authorized=authorized,
         rights_holder=rights_holder,
@@ -206,14 +210,16 @@ async def upload_video(
     )
 
     try:
-        manifest = service.ingest_bytes(
+        manifest = await service.ingest_upload_file(
             filename=file.filename or "upload.mp4",
-            content=content,
+            upload_file=file,
             authorization=auth,
             preprocess=preprocess,
         )
     except IngestionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    finally:
+        await file.close()
 
     assert manifest.media_metadata is not None
     return VideoIngestResponse(
@@ -226,15 +232,14 @@ async def upload_video(
 
 
 @router.get("/{media_job_id}/status", response_model=VideoStatusResponse)
-async def get_video_status(request: Request, media_job_id: str) -> VideoStatusResponse:
+async def get_video_status(request: Request, media_job_id: UUID) -> VideoStatusResponse:
     """Return stage-by-stage progress and processing errors for a video job."""
+    job_id = str(media_job_id)
     store = _get_manifest_store(request)
     try:
-        manifest = store.load(media_job_id)
+        manifest = store.load(job_id)
     except ManifestNotFoundError as exc:
-        raise HTTPException(
-            status_code=404, detail=f"Video job '{media_job_id}' not found."
-        ) from exc
+        raise HTTPException(status_code=404, detail=f"Video job '{job_id}' not found.") from exc
 
     errors = {stage: rec.error for stage, rec in manifest.stages.items() if rec.error is not None}
     return VideoStatusResponse(
@@ -249,16 +254,15 @@ async def get_video_status(request: Request, media_job_id: str) -> VideoStatusRe
 
 
 @router.delete("/{media_job_id}", response_model=VideoDeleteResponse)
-async def delete_video(request: Request, media_job_id: str) -> VideoDeleteResponse:
+async def delete_video(request: Request, media_job_id: UUID) -> VideoDeleteResponse:
     """Delete raw media and all derived artefacts according to retention policy."""
+    job_id = str(media_job_id)
     store = _get_manifest_store(request)
     try:
-        store.delete(media_job_id)
+        store.delete(job_id)
     except ManifestNotFoundError as exc:
-        raise HTTPException(
-            status_code=404, detail=f"Video job '{media_job_id}' not found."
-        ) from exc
-    return VideoDeleteResponse(media_job_id=media_job_id, deleted=True)
+        raise HTTPException(status_code=404, detail=f"Video job '{job_id}' not found.") from exc
+    return VideoDeleteResponse(media_job_id=job_id, deleted=True)
 
 
 @router.post("/{media_job_id}/process", response_model=VideoProcessResponse)
@@ -266,18 +270,17 @@ async def process_video(
     request: Request,
     response: Response,
     background_tasks: BackgroundTasks,
-    media_job_id: str,
+    media_job_id: UUID,
     force: bool = Query(default=False),
     async_mode: bool = Query(default=False),
 ) -> VideoProcessResponse:
     """Run (or asynchronously queue) extraction, alignment, and indexing for an ingested video."""
+    job_id = str(media_job_id)
     store = _get_manifest_store(request)
     try:
-        manifest = store.load(media_job_id)
+        manifest = store.load(job_id)
     except ManifestNotFoundError as exc:
-        raise HTTPException(
-            status_code=404, detail=f"Video job '{media_job_id}' not found."
-        ) from exc
+        raise HTTPException(status_code=404, detail=f"Video job '{job_id}' not found.") from exc
 
     runner = _get_extraction_runner(request)
     if async_mode:
@@ -288,7 +291,7 @@ async def process_video(
                 PipelineStage.ALIGNMENT,
                 PipelineStage.INDEXING,
             ):
-                manifest = store.update_stage(media_job_id, stage, StageStatus.PENDING)
+                manifest = store.update_stage(job_id, stage, StageStatus.PENDING)
 
         settings = request.app.state.settings
         dispatched_celery = False
@@ -296,25 +299,25 @@ async def process_video(
             from workers.tasks import process_video_task
 
             if process_video_task is not None:
-                process_video_task.delay(media_job_id, force=force)
+                process_video_task.delay(job_id, force=force)
                 dispatched_celery = True
 
         if not dispatched_celery:
-            background_tasks.add_task(runner.run_all, media_job_id, force=force)
+            background_tasks.add_task(runner.run_all, job_id, force=force)
 
         response.status_code = status.HTTP_202_ACCEPTED
         return VideoProcessResponse(
-            media_job_id=media_job_id,
+            media_job_id=job_id,
             queued=True,
             stages=manifest.stages,
         )
 
     try:
-        outputs = runner.run_all(media_job_id, force=force)
+        outputs = runner.run_all(job_id, force=force)
     except (AudioExtractionError, VisionExtractionError, IndexingError) as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     return VideoProcessResponse(
-        media_job_id=media_job_id,
+        media_job_id=job_id,
         queued=False,
         segment_count=len(outputs.timeline.segments),
         chunk_count=outputs.index.chunk_count,
@@ -323,25 +326,24 @@ async def process_video(
 
 
 @router.get("/{media_job_id}/timeline", response_model=UnifiedTimeline)
-async def get_video_timeline(request: Request, media_job_id: str) -> UnifiedTimeline:
+async def get_video_timeline(request: Request, media_job_id: UUID) -> UnifiedTimeline:
     """Return timestamped scenes, transcript segments, keyframes, and aligned segments."""
     store = _get_manifest_store(request)
-    return _load_timeline_or_404(store, media_job_id)
+    return _load_timeline_or_404(store, str(media_job_id))
 
 
 @router.get("/{media_job_id}/media/video")
-async def get_video_media(request: Request, media_job_id: str) -> FileResponse:
+async def get_video_media(request: Request, media_job_id: UUID) -> FileResponse:
     """Serve the registered source video file for preview playback in the timeline UI."""
+    job_id = str(media_job_id)
     store = _get_manifest_store(request)
     try:
-        manifest = store.load(media_job_id)
+        manifest = store.load(job_id)
     except ManifestNotFoundError as exc:
-        raise HTTPException(
-            status_code=404, detail=f"Video job '{media_job_id}' not found."
-        ) from exc
+        raise HTTPException(status_code=404, detail=f"Video job '{job_id}' not found.") from exc
 
     safe_path = _resolve_job_file_or_404(
-        store.job_dir(media_job_id),
+        store.job_dir(job_id),
         Path(manifest.source_path),
         "Source video",
     )
@@ -351,20 +353,21 @@ async def get_video_media(request: Request, media_job_id: str) -> FileResponse:
 @router.get("/{media_job_id}/frames/{frame_id}")
 async def get_keyframe_image(
     request: Request,
-    media_job_id: str,
+    media_job_id: UUID,
     frame_id: str,
 ) -> FileResponse:
     """Serve an extracted keyframe image belonging to a job."""
+    job_id = str(media_job_id)
     store = _get_manifest_store(request)
-    timeline = _load_timeline_or_404(store, media_job_id)
+    timeline = _load_timeline_or_404(store, job_id)
     frame = next((kf for kf in timeline.keyframes if kf.frame_id == frame_id), None)
     if frame is None:
         raise HTTPException(
             status_code=404,
-            detail=f"Keyframe '{frame_id}' not found in video '{media_job_id}'.",
+            detail=f"Keyframe '{frame_id}' not found in video '{job_id}'.",
         )
     safe_path = _resolve_job_file_or_404(
-        store.job_dir(media_job_id),
+        store.job_dir(job_id),
         Path(frame.image_path),
         "Keyframe image",
     )
@@ -374,16 +377,17 @@ async def get_keyframe_image(
 @router.get("/{media_job_id}/segments", response_model=SegmentSearchResponse)
 async def list_or_search_segments(
     request: Request,
-    media_job_id: str,
+    media_job_id: UUID,
     q: str | None = Query(default=None, description="Optional semantic search query"),
     start_ts: float | None = Query(default=None, ge=0.0, description="Filter window start (s)"),
     end_ts: float | None = Query(default=None, ge=0.0, description="Filter window end (s)"),
     top_k: int = Query(default=5, ge=1, le=50),
 ) -> SegmentSearchResponse:
     """Search segments semantically or filter timeline segments by time window."""
+    job_id = str(media_job_id)
     store = _get_manifest_store(request)
-    timeline = _load_timeline_or_404(store, media_job_id)
-    job_dir = store.job_dir(media_job_id)
+    timeline = _load_timeline_or_404(store, job_id)
+    job_dir = store.job_dir(job_id)
 
     if q is not None and q.strip():
         indexing = _get_indexing_pipeline(request)
@@ -396,7 +400,7 @@ async def list_or_search_segments(
             end_seconds=end_ts,
         )
         return SegmentSearchResponse(
-            media_job_id=media_job_id,
+            media_job_id=job_id,
             query=q,
             total=len(hits),
             hits=hits,
@@ -409,7 +413,7 @@ async def list_or_search_segments(
         and (end_ts is None or seg.start_seconds <= end_ts)
     ]
     return SegmentSearchResponse(
-        media_job_id=media_job_id,
+        media_job_id=job_id,
         total=len(filtered),
         segments=filtered,
     )
@@ -418,40 +422,42 @@ async def list_or_search_segments(
 @router.get("/{media_job_id}/segments/{segment_id}", response_model=AlignedSegment)
 async def get_video_segment(
     request: Request,
-    media_job_id: str,
+    media_job_id: UUID,
     segment_id: str,
 ) -> AlignedSegment:
     """Retrieve metadata, timestamps, transcript, and preview frame reference for a segment."""
+    job_id = str(media_job_id)
     store = _get_manifest_store(request)
-    timeline = _load_timeline_or_404(store, media_job_id)
+    timeline = _load_timeline_or_404(store, job_id)
     for seg in timeline.segments:
         if seg.segment_id == segment_id:
             return seg
     raise HTTPException(
         status_code=404,
-        detail=f"Segment '{segment_id}' not found in video '{media_job_id}'.",
+        detail=f"Segment '{segment_id}' not found in video '{job_id}'.",
     )
 
 
 @router.post("/{media_job_id}/ask", response_model=GroundedAnswerResponse)
 async def ask_video(
     request: Request,
-    media_job_id: str,
+    media_job_id: UUID,
     payload: QuestionRequest,
 ) -> GroundedAnswerResponse:
     """Answer a natural-language question using retrieved multimodal evidence and timestamps."""
+    job_id = str(media_job_id)
     store = _get_manifest_store(request)
-    timeline = _load_timeline_or_404(store, media_job_id)
-    job_dir = store.job_dir(media_job_id)
+    timeline = _load_timeline_or_404(store, job_id)
+    job_dir = store.job_dir(job_id)
     if not IndexingPipeline.artefact_path(job_dir).is_file():
         raise HTTPException(
             status_code=409,
-            detail=f"Video job '{media_job_id}' has not been indexed yet.",
+            detail=f"Video job '{job_id}' has not been indexed yet.",
         )
 
     qa_service = _get_qa_service(request)
     try:
-        return qa_service.answer(media_job_id, timeline, job_dir, payload)
+        return qa_service.answer(job_id, timeline, job_dir, payload)
     except ReasoningError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except VLMError as exc:

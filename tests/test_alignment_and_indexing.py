@@ -1,6 +1,7 @@
 """Unit, orchestration, and API tests for M3 temporal alignment and multimodal indexing."""
 
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -676,7 +677,9 @@ def test_indexing_multimodal_search_and_temporal_filter(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_runner_run_all_and_timeline_segment_api(tmp_path: Path) -> None:
     """ExtractionRunner.run_all builds timeline/index and serves M3 API routes."""
-    settings, store = _seed_ingested_job(tmp_path, "job-api")
+    job_id = str(uuid4())
+    missing_id = str(uuid4())
+    settings, store = _seed_ingested_job(tmp_path, job_id)
     text_embedder = _CountingTextEmbedder()
     indexing = IndexingPipeline(
         settings,
@@ -721,13 +724,13 @@ async def test_runner_run_all_and_timeline_segment_api(tmp_path: Path) -> None:
         indexing_pipeline=indexing,
     )
 
-    outputs = runner.run_all("job-api")
+    outputs = runner.run_all(job_id)
     assert outputs.manifest.stages[PipelineStage.ALIGNMENT].status == StageStatus.COMPLETED
     assert outputs.manifest.stages[PipelineStage.INDEXING].status == StageStatus.COMPLETED
     assert text_embedder.calls == 1
 
     # Re-running uses cached alignment and index artefacts
-    runner.run_all("job-api")
+    runner.run_all(job_id)
     assert text_embedder.calls == 1
 
     app = create_app(settings)
@@ -736,34 +739,37 @@ async def test_runner_run_all_and_timeline_segment_api(tmp_path: Path) -> None:
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        tl_resp = await client.get("/videos/job-api/timeline")
+        tl_resp = await client.get(f"/videos/{job_id}/timeline")
         assert tl_resp.status_code == 200
         tl_data = tl_resp.json()
         assert len(tl_data["segments"]) == 2
         assert tl_data["duration_ms"] == 10000
 
-        seg_resp = await client.get("/videos/job-api/segments/seg_0001")
+        seg_resp = await client.get(f"/videos/{job_id}/segments/seg_0001")
         assert seg_resp.status_code == 200
         assert "retrieval" in seg_resp.json()["transcript_text"]
         assert seg_resp.json()["speakers"] == ["SPEAKER_01"]
 
         search_resp = await client.get(
-            "/videos/job-api/segments",
+            f"/videos/{job_id}/segments",
             params={"q": "retrieval", "top_k": 2},
         )
         assert search_resp.status_code == 200
         assert search_resp.json()["hits"][0]["segment_id"] == "seg_0001"
 
         filter_resp = await client.get(
-            "/videos/job-api/segments",
+            f"/videos/{job_id}/segments",
             params={"start_ts": 0.0, "end_ts": 4.0},
         )
         assert filter_resp.status_code == 200
         assert filter_resp.json()["total"] == 1
         assert filter_resp.json()["segments"][0]["segment_id"] == "seg_0000"
 
-        missing_seg = await client.get("/videos/job-api/segments/seg_9999")
+        missing_seg = await client.get(f"/videos/{job_id}/segments/seg_9999")
         assert missing_seg.status_code == 404
 
-        missing_job = await client.get("/videos/unknown-job/timeline")
+        missing_job = await client.get(f"/videos/{missing_id}/timeline")
         assert missing_job.status_code == 404
+
+        invalid_job = await client.get("/videos/not-a-uuid/timeline")
+        assert invalid_job.status_code == 422

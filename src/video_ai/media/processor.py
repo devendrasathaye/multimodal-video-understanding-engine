@@ -1,6 +1,7 @@
-"""FFmpeg and ffprobe wrapper for deterministic media preprocessing."""
+"""FFmpeg and ffprobe wrapper for deterministic media preprocessing with timeouts."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -14,7 +15,7 @@ logger = get_logger(__name__)
 
 
 class MediaProcessingError(RuntimeError):
-    """Raised when FFmpeg or ffprobe fails to inspect or extract media."""
+    """Raised when FFmpeg or ffprobe fails, times out, or cannot inspect media."""
 
 
 class MediaExtractionResult(BaseModel):
@@ -41,19 +42,57 @@ def _parse_fps(raw_rate: str | None) -> float:
 class MediaPreprocessor:
     """Deterministic FFmpeg/ffprobe wrapper for metadata, audio, frames, and thumbnails."""
 
-    def __init__(self, ffmpeg_bin: str = "ffmpeg", ffprobe_bin: str = "ffprobe") -> None:
+    def __init__(
+        self,
+        ffmpeg_bin: str = "ffmpeg",
+        ffprobe_bin: str = "ffprobe",
+        *,
+        ffprobe_timeout_seconds: float = 30.0,
+        ffmpeg_timeout_seconds: float = 300.0,
+    ) -> None:
         self.ffmpeg_bin = ffmpeg_bin
         self.ffprobe_bin = ffprobe_bin
+        self.ffprobe_timeout_seconds = ffprobe_timeout_seconds
+        self.ffmpeg_timeout_seconds = ffmpeg_timeout_seconds
 
-    def _run(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self,
+        cmd: list[str],
+        *,
+        timeout_seconds: float,
+        cleanup_paths: list[Path] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout_seconds,
+            )
         except FileNotFoundError as exc:
+            self._cleanup(cleanup_paths)
             raise MediaProcessingError(f"Required media binary not found: {cmd[0]}") from exc
+        except subprocess.TimeoutExpired as exc:
+            self._cleanup(cleanup_paths)
+            raise MediaProcessingError(
+                f"Media command timed out after {timeout_seconds}s ({cmd[0]})"
+            ) from exc
+
         if result.returncode != 0:
+            self._cleanup(cleanup_paths)
             stderr = (result.stderr or "").strip()
             raise MediaProcessingError(f"Command failed ({cmd[0]}): {stderr}")
         return result
+
+    @staticmethod
+    def _cleanup(paths: list[Path] | None) -> None:
+        for path in paths or ():
+            if path.is_dir():
+                for child in path.glob("frame_*.jpg"):
+                    child.unlink(missing_ok=True)
+            else:
+                path.unlink(missing_ok=True)
 
     def probe(self, video_path: Path) -> MediaMetadata:
         """Inspect video and audio streams using ffprobe."""
@@ -70,7 +109,7 @@ class MediaPreprocessor:
             "-show_streams",
             str(video_path),
         ]
-        result = self._run(cmd)
+        result = self._run(cmd, timeout_seconds=self.ffprobe_timeout_seconds)
         try:
             payload = json.loads(result.stdout)
         except json.JSONDecodeError as exc:
@@ -113,11 +152,12 @@ class MediaPreprocessor:
         channels: int = 1,
         overwrite: bool = False,
     ) -> Path:
-        """Extract normalized mono PCM WAV audio from the video."""
+        """Extract normalized mono PCM WAV audio atomically from the video."""
         if output_path.is_file() and not overwrite:
             return output_path
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = output_path.with_name(f"{output_path.stem}.tmp{output_path.suffix}")
         cmd = [
             self.ffmpeg_bin,
             "-y",
@@ -130,9 +170,14 @@ class MediaPreprocessor:
             str(sample_rate),
             "-ac",
             str(channels),
-            str(output_path),
+            str(tmp_path),
         ]
-        self._run(cmd)
+        self._run(
+            cmd,
+            timeout_seconds=self.ffmpeg_timeout_seconds,
+            cleanup_paths=[tmp_path],
+        )
+        os.replace(tmp_path, output_path)
         return output_path
 
     def extract_frames(
@@ -161,7 +206,11 @@ class MediaPreprocessor:
             "2",
             pattern,
         ]
-        self._run(cmd)
+        self._run(
+            cmd,
+            timeout_seconds=self.ffmpeg_timeout_seconds,
+            cleanup_paths=[frames_dir],
+        )
         return sorted(frames_dir.glob("frame_*.jpg"))
 
     def extract_thumbnail(
@@ -172,11 +221,12 @@ class MediaPreprocessor:
         timestamp_seconds: float = 1.0,
         overwrite: bool = False,
     ) -> Path:
-        """Extract a single JPEG thumbnail at the requested timestamp."""
+        """Extract a single JPEG thumbnail atomically at the requested timestamp."""
         if output_path.is_file() and not overwrite:
             return output_path
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = output_path.with_name(f"{output_path.stem}.tmp{output_path.suffix}")
         cmd = [
             self.ffmpeg_bin,
             "-y",
@@ -188,9 +238,14 @@ class MediaPreprocessor:
             "1",
             "-q:v",
             "2",
-            str(output_path),
+            str(tmp_path),
         ]
-        self._run(cmd)
+        self._run(
+            cmd,
+            timeout_seconds=self.ffmpeg_timeout_seconds,
+            cleanup_paths=[tmp_path],
+        )
+        os.replace(tmp_path, output_path)
         return output_path
 
     def process(

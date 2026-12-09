@@ -2,7 +2,7 @@
 
 ## Reproducing the Evaluation Suite
 
-Run the evaluation harness against the labelled sample dataset ([evals/annotations/sample_01.json](file:///c:/Users/dev3n/PycharmProjects/multimodel-video-understanding-engine/evals/annotations/sample_01.json) and [evals/questions/sample_01.json](file:///c:/Users/dev3n/PycharmProjects/multimodel-video-understanding-engine/evals/questions/sample_01.json)):
+Run the evaluation harness against the labelled sample dataset ([evals/annotations/sample_01.json](../evals/annotations/sample_01.json) and [evals/questions/sample_01.json](../evals/questions/sample_01.json)):
 
 ```bash
 python scripts/run_eval.py --output data/eval_report.json

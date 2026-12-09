@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -255,7 +256,7 @@ async def test_status_delete_and_retention_cleanup(tmp_path: Path) -> None:
     store = ManifestStore(tmp_path)
     app.state.manifest_store = store
 
-    job_id = "job-status"
+    job_id = str(uuid4())
     job_dir = store.job_dir(job_id)
     (job_dir / "raw").mkdir(parents=True, exist_ok=True)
     (job_dir / "raw/clip.mp4").write_bytes(b"mp4")

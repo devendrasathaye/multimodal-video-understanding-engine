@@ -64,6 +64,8 @@ def execute_job_pipeline(
         proc = preprocessor or MediaPreprocessor(
             ffmpeg_bin=resolved.ffmpeg_bin,
             ffprobe_bin=resolved.ffprobe_bin,
+            ffprobe_timeout_seconds=resolved.ffprobe_timeout_seconds,
+            ffmpeg_timeout_seconds=resolved.ffmpeg_timeout_seconds,
         )
         assert manifest.media_metadata is not None
         try:

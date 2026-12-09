@@ -70,7 +70,7 @@ See [docs/architecture.md](docs/architecture.md) for the full sequence diagram, 
 ├── tests/                      # Unit, API contract, concurrency, eval & UI tests
 ├── workers/                    # Celery app & warm-cached resumable worker tasks
 ├── Dockerfile                  # Non-root Python 3.11 image with FFmpeg & ML extras
-├── compose.yaml                # api, worker, postgres, redis
+├── compose.yaml                # api, worker, redis (V1)
 └── pyproject.toml              # Pinned dependencies, optional extras, Ruff & pytest config
 ```
 
@@ -80,7 +80,7 @@ See [docs/architecture.md](docs/architecture.md) for the full sequence diagram, 
 
 ### Option A — Docker Compose (Recommended)
 
-Includes `ffmpeg`, `faster-whisper`, `PySceneDetect`, `OpenCV`, `SentenceTransformers`, `FAISS`, `Celery` worker, `PostgreSQL 16`, and `Redis 7`:
+Includes `ffmpeg`, `faster-whisper`, `PySceneDetect`, `OpenCV`, `SentenceTransformers`, `FAISS`, `Celery` worker, and `Redis 7`:
 
 ```bash
 cp .env.example .env
@@ -92,7 +92,7 @@ Open:
 - **Interactive OpenAPI Docs:** `http://127.0.0.1:8000/docs`
 - **Health Check:** `http://127.0.0.1:8000/health`
 
-Downloaded Hugging Face models are persisted under `./data/.cache/huggingface` across container restarts.
+Downloaded Hugging Face models are persisted under `./data/.cache/huggingface` across container restarts. *(Note: V1 uses filesystem manifest/artefact persistence with cross-process file locking; PostgreSQL via `.[db]` is reserved for future multi-node metadata storage and is not started in `compose.yaml`.)*
 
 ### Option B — Local Python Setup (Python 3.11+)
 
@@ -145,9 +145,10 @@ See [.env.example](.env.example) for all supported `VIDEO_AI_*` settings.
 ## API Workflow Example
 
 ```bash
-# 1. Upload a video
+# 1. Upload an authorized video (authorization is explicitly opt-in)
 curl -X POST http://127.0.0.1:8000/videos \
-  -F "file=@sample.mp4"
+  -F "file=@sample.mp4" \
+  -F "authorized=true"
 
 # 2. Queue asynchronous extraction, alignment & indexing (returns 202 Accepted)
 curl -X POST "http://127.0.0.1:8000/videos/<media_job_id>/process?async_mode=true"
@@ -182,7 +183,7 @@ ruff format --check .
 pytest -v
 ```
 
-Latest verified test run: **45 passed, 1 skipped** (`test_ffmpeg_end_to_end_integration` is skipped when `ffmpeg`/`ffprobe` are not installed on the local host `PATH`, and executes in CI / Docker where `ffmpeg` is installed).
+Latest verified test run: **49 passed, 1 skipped** (`test_ffmpeg_end_to_end_integration` is skipped when `ffmpeg`/`ffprobe` are not installed on the local host `PATH`, and executes in CI / Docker where `ffmpeg` is installed).
 
 ### Reproducible Evaluation Harness
 
@@ -205,7 +206,7 @@ Full methodology and caveats are documented in [docs/benchmarks.md](docs/benchma
 
 - **Explicit Exclusions:** Real-time multi-camera/RTSP surveillance, face or real-world speaker identity recognition (diarization emits anonymous `SPEAKER_00` labels only), emotion/sensitive-trait inference, and training foundation models from scratch.
 - **Default QA Mode:** Out of the box without a local/remote VLM configured, QA uses `ExtractiveEvidenceBackend`; configure `ollama`, `hf`, or `openai_compatible` in `.env` for generative multimodal reasoning over keyframes + transcripts.
-- **Storage:** Per-job artefacts (`data/jobs/<id>/`) are stored on local or mounted Docker volume storage rather than cloud object storage (S3/GCS).
+- **Storage:** Per-job artefacts (`data/jobs/<id>/`) are stored on local or mounted Docker volume storage (synchronized with cross-process OS file locks) rather than a database or cloud object storage (S3/GCS); PostgreSQL (`.[db]`) is reserved for future V2 scaling.
 
 ---
 

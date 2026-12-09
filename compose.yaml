@@ -15,7 +15,6 @@ services:
       HF_HOME: /app/data/.cache/huggingface
       VIDEO_AI_EXTRACT_SAMPLED_FRAMES: "false"
       VIDEO_AI_CELERY_ENABLED: ${VIDEO_AI_CELERY_ENABLED:-true}
-      VIDEO_AI_DATABASE_URL: postgresql+psycopg://video_ai:${POSTGRES_PASSWORD:-video_ai}@postgres:5432/video_ai
       VIDEO_AI_REDIS_URL: redis://redis:6379/0
       VIDEO_AI_VECTOR_BACKEND: ${VIDEO_AI_VECTOR_BACKEND:-local}
       VIDEO_AI_ENABLE_VISUAL_INDEXING: ${VIDEO_AI_ENABLE_VISUAL_INDEXING:-false}
@@ -44,8 +43,6 @@ services:
       timeout: 5s
       retries: 3
     depends_on:
-      postgres:
-        condition: service_healthy
       redis:
         condition: service_healthy
     restart: unless-stopped
@@ -65,7 +62,6 @@ services:
       HF_HOME: /app/data/.cache/huggingface
       VIDEO_AI_EXTRACT_SAMPLED_FRAMES: "false"
       VIDEO_AI_CELERY_ENABLED: ${VIDEO_AI_CELERY_ENABLED:-true}
-      VIDEO_AI_DATABASE_URL: postgresql+psycopg://video_ai:${POSTGRES_PASSWORD:-video_ai}@postgres:5432/video_ai
       VIDEO_AI_REDIS_URL: redis://redis:6379/0
       VIDEO_AI_VECTOR_BACKEND: ${VIDEO_AI_VECTOR_BACKEND:-local}
       VIDEO_AI_ENABLE_VISUAL_INDEXING: ${VIDEO_AI_ENABLE_VISUAL_INDEXING:-false}
@@ -83,27 +79,8 @@ services:
     volumes:
       - ./data:/app/data
     depends_on:
-      postgres:
-        condition: service_healthy
       redis:
         condition: service_healthy
-    restart: unless-stopped
-
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: video_ai
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-video_ai}
-      POSTGRES_DB: video_ai
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U video_ai -d video_ai"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
     restart: unless-stopped
 
   redis:
@@ -116,6 +93,3 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
-
-volumes:
-  postgres_data:

@@ -84,6 +84,8 @@ class Settings(BaseSettings):
 
     ffmpeg_bin: str = "ffmpeg"
     ffprobe_bin: str = "ffprobe"
+    ffprobe_timeout_seconds: float = 30.0
+    ffmpeg_timeout_seconds: float = 300.0
 
 
 @lru_cache

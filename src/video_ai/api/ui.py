@@ -299,7 +299,11 @@ _UI_HTML = """<!DOCTYPE html>
             <div class="dropzone-title" id="fileLabel">Drop a video here or click to browse</div>
             <div class="dropzone-sub">Supports .mp4, .mov, .mkv, .webm &mdash; audio, scenes, keyframes &amp; search index</div>
           </label>
-          <div class="row" style="justify-content: flex-end;">
+          <div class="row" style="justify-content: space-between;">
+            <label class="row" style="margin: 0; font-size: 0.82rem; font-weight: 500; color: var(--muted); cursor: pointer;">
+              <input id="authorizedCheck" type="checkbox" required />
+              I confirm I am authorized to process this video.
+            </label>
             <button id="uploadBtn" type="submit">Upload &amp; Process</button>
           </div>
         </form>
@@ -655,7 +659,10 @@ _UI_HTML = """<!DOCTYPE html>
       if (!fileInput.files.length) return;
       const formData = new FormData();
       formData.append("file", fileInput.files[0]);
-      formData.append("authorized", "true");
+      formData.append(
+        "authorized",
+        document.getElementById("authorizedCheck").checked ? "true" : "false"
+      );
 
       uploadBtn.disabled = true;
       uploadStatus.textContent = "Uploading video...";
