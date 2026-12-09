@@ -1,0 +1,19 @@
+# Default pipeline configuration
+# Values can be overridden via environment variables (see .env.example)
+
+media:
+  allowed_extensions: [".mp4", ".mov", ".mkv", ".webm"]
+  max_file_size_mb: 500
+  max_duration_seconds: 3600
+  audio_sample_rate: 16000
+  audio_channels: 1
+  frame_sample_fps: 1.0
+
+audio:
+  asr_model: "base"
+  vad_enabled: true
+  diarization_enabled: false
+
+vision:
+  scene_threshold: 27.0
+  max_keyframes_per_scene: 3
