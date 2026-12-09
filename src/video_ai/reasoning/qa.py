@@ -33,6 +33,7 @@ def build_bounded_context(
     *,
     max_chars: int,
     max_frames: int,
+    neighbor_window: int = 0,
 ) -> tuple[
     str,
     list[TimestampCitation],
@@ -40,14 +41,16 @@ def build_bounded_context(
     list[TranscriptSnippet],
     list[Path],
 ]:
-    """Assemble a bounded multimodal evidence window from retrieved hits."""
+    """Assemble a bounded multimodal evidence window from retrieved hits and neighbors."""
     segments_by_id: dict[str, AlignedSegment] = {s.segment_id: s for s in timeline.segments}
+    index_by_id: dict[str, int] = {s.segment_id: idx for idx, s in enumerate(timeline.segments)}
     blocks: list[str] = []
     citations: list[TimestampCitation] = []
     frame_refs: list[FrameReference] = []
     snippets: list[TranscriptSnippet] = []
     frame_paths: list[Path] = []
     seen_frames: set[str] = set()
+    included_seg_ids: set[str] = set()
     used_chars = 0
 
     for hit in hits:
@@ -76,6 +79,7 @@ def build_bounded_context(
 
         blocks.append(block)
         used_chars += len(block) + 2
+        included_seg_ids.add(seg.segment_id)
 
         citations.append(
             TimestampCitation(
@@ -116,6 +120,31 @@ def build_bounded_context(
             kf_path = Path(kf.image_path)
             if kf_path.is_file():
                 frame_paths.append(kf_path)
+
+    if neighbor_window > 0 and blocks:
+        for hit in hits:
+            center_idx = index_by_id.get(hit.segment_id)
+            if center_idx is None:
+                continue
+            for offset in range(-neighbor_window, neighbor_window + 1):
+                if offset == 0:
+                    continue
+                n_idx = center_idx + offset
+                if n_idx < 0 or n_idx >= len(timeline.segments):
+                    continue
+                n_seg = timeline.segments[n_idx]
+                if n_seg.segment_id in included_seg_ids or not n_seg.transcript_text:
+                    continue
+                n_block = (
+                    f"[Context {n_seg.segment_id} | "
+                    f"{n_seg.start_seconds:.2f}s-{n_seg.end_seconds:.2f}s]\n"
+                    f"Transcript: {n_seg.transcript_text}"
+                )
+                if used_chars + len(n_block) + 2 > max_chars:
+                    continue
+                blocks.append(n_block)
+                used_chars += len(n_block) + 2
+                included_seg_ids.add(n_seg.segment_id)
 
     return "\n\n".join(blocks), citations, frame_refs, snippets, frame_paths
 
@@ -184,6 +213,7 @@ class GroundedQAService:
             timeline,
             max_chars=self.settings.qa_max_context_chars,
             max_frames=self.settings.qa_max_frames,
+            neighbor_window=self.settings.qa_neighbor_window,
         )
 
         if not citations:

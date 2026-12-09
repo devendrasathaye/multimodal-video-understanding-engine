@@ -14,6 +14,7 @@ class KeyframeRecord(BaseModel):
     frame_index: int
     image_path: str
     sharpness_score: float | None = None
+    caption: str | None = None
 
 
 class SceneBoundary(BaseModel):

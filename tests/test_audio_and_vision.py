@@ -10,6 +10,7 @@ from video_ai.audio.pipeline import (
     AudioPipeline,
     _normalize_speaker_label,
     assign_speakers,
+    regroup_segments_by_sentence,
 )
 from video_ai.config import Settings
 from video_ai.ingestion.manifest import ManifestStore
@@ -421,3 +422,67 @@ def test_extraction_runner_parallel_audio_and_vision(tmp_path: Path) -> None:
     outputs = runner.run_extraction(job_id)
     assert outputs.manifest.stages[PipelineStage.AUDIO_EXTRACTION].status == StageStatus.COMPLETED
     assert outputs.manifest.stages[PipelineStage.VISUAL_EXTRACTION].status == StageStatus.COMPLETED
+
+
+def test_regroup_segments_by_sentence_merges_clauses_and_splits_boundaries() -> None:
+    """regroup_segments_by_sentence joins split clauses and splits on punctuation/speaker/pause."""
+    segments = [
+        TranscriptSegment(
+            segment_id="asr_0000",
+            start=0.0,
+            end=1.5,
+            text="We are the United States",
+            speaker="SPEAKER_00",
+            words=[
+                WordTimestamp(word="We", start=0.0, end=0.3),
+                WordTimestamp(word="are", start=0.3, end=0.6),
+                WordTimestamp(word="the", start=0.6, end=0.9),
+                WordTimestamp(word="United", start=0.9, end=1.2),
+                WordTimestamp(word="States.", start=1.2, end=1.5),
+            ],
+        ),
+        TranscriptSegment(
+            segment_id="asr_0001",
+            start=1.8,
+            end=2.5,
+            text="Next sentence starts",
+            speaker="SPEAKER_00",
+            words=[
+                WordTimestamp(word="Next", start=1.8, end=2.1),
+                WordTimestamp(word="sentence", start=2.1, end=2.3),
+                WordTimestamp(word="starts", start=2.3, end=2.5),
+            ],
+        ),
+        TranscriptSegment(
+            segment_id="asr_0002",
+            start=2.7,
+            end=3.4,
+            text="and finishes here.",
+            speaker="SPEAKER_00",
+            words=[
+                WordTimestamp(word="and", start=2.7, end=2.9),
+                WordTimestamp(word="finishes", start=2.9, end=3.1),
+                WordTimestamp(word="here.", start=3.1, end=3.4),
+            ],
+        ),
+        TranscriptSegment(
+            segment_id="asr_0003",
+            start=3.6,
+            end=4.2,
+            text="Different speaker.",
+            speaker="SPEAKER_01",
+            words=[
+                WordTimestamp(word="Different", start=3.6, end=3.9),
+                WordTimestamp(word="speaker.", start=3.9, end=4.2),
+            ],
+        ),
+    ]
+
+    regrouped = regroup_segments_by_sentence(segments)
+    assert len(regrouped) == 3
+    assert regrouped[0].text == "We are the United States."
+    assert regrouped[1].text == "Next sentence starts and finishes here."
+    assert regrouped[1].start == 1.8
+    assert regrouped[1].end == 3.4
+    assert regrouped[2].text == "Different speaker."
+    assert regrouped[2].speaker == "SPEAKER_01"

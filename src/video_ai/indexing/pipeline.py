@@ -1,16 +1,18 @@
-"""Multimodal indexing and timestamp-aware semantic retrieval pipeline."""
+"""Multimodal indexing and hybrid dense+BM25 timestamp-aware retrieval pipeline."""
 
 import os
 from pathlib import Path
 
 from video_ai.alignment.models import AlignedSegment, UnifiedTimeline
 from video_ai.config import Settings
+from video_ai.indexing.bm25 import bm25_score_documents
 from video_ai.indexing.embedders import (
     SentenceTransformerEmbedder,
     TextEmbedder,
     VisionEmbedder,
 )
 from video_ai.indexing.models import IndexArtefact, IndexedChunkRecord, RetrievalHit
+from video_ai.indexing.reranker import CrossEncoderReranker, Reranker
 from video_ai.indexing.store import (
     FaissVectorStore,
     LocalVectorStore,
@@ -54,7 +56,7 @@ def _within_temporal_window(
 
 
 class IndexingPipeline:
-    """Indexes aligned multimodal segments and supports semantic + temporal search."""
+    """Indexes aligned multimodal segments and supports hybrid semantic + temporal search."""
 
     def __init__(
         self,
@@ -62,6 +64,7 @@ class IndexingPipeline:
         text_embedder: TextEmbedder | None = None,
         vision_embedder: VisionEmbedder | None = None,
         vector_store: VectorStore | None = None,
+        reranker: Reranker | None = None,
     ) -> None:
         self.settings = settings
         self.text_embedder: TextEmbedder = text_embedder or SentenceTransformerEmbedder(
@@ -69,6 +72,11 @@ class IndexingPipeline:
         )
         self.vision_embedder = vision_embedder
         self.vector_store: VectorStore = vector_store or _build_vector_store(settings)
+        self.reranker: Reranker | None = reranker or (
+            CrossEncoderReranker(model_name=settings.reranker_model)
+            if settings.enable_reranker
+            else None
+        )
 
     @staticmethod
     def artefact_path(job_dir: Path) -> Path:
@@ -190,7 +198,7 @@ class IndexingPipeline:
         start_seconds: float | None = None,
         end_seconds: float | None = None,
     ) -> list[RetrievalHit]:
-        """Search indexed segments with optional temporal window filtering."""
+        """Search indexed segments using hybrid dense+BM25 fusion and temporal filtering."""
         if not query.strip() or top_k <= 0:
             return []
 
@@ -216,8 +224,10 @@ class IndexingPipeline:
             and _within_temporal_window(c, start_seconds, end_seconds)
         }
 
-        segment_scores: dict[str, dict[str, float]] = {}
-        fetch_k = max(top_k * 3, 10)
+        dense_text_by_seg: dict[str, float] = {}
+        lexical_by_seg: dict[str, float] = {}
+        visual_by_seg: dict[str, float] = {}
+        fetch_k = max(top_k * 3, 15)
 
         if eligible_text_ids:
             text_query_vec = self.text_embedder.embed_texts([query])[0]
@@ -229,9 +239,21 @@ class IndexingPipeline:
                 fetch_k,
             )
             for chunk_id, score in text_matches:
+                if score <= 0.0:
+                    continue
                 seg_id = chunks_by_id[chunk_id].segment_id
-                scores = segment_scores.setdefault(seg_id, {})
-                scores["text"] = max(scores.get("text", float("-inf")), score)
+                dense_text_by_seg[seg_id] = max(dense_text_by_seg.get(seg_id, 0.0), score)
+
+            bm25_docs = {
+                cid: chunks_by_id[cid].text or ""
+                for cid in eligible_text_ids
+                if chunks_by_id[cid].text
+            }
+            bm25_raw = bm25_score_documents(query, bm25_docs)
+            for chunk_id, raw_score in bm25_raw.items():
+                seg_id = chunks_by_id[chunk_id].segment_id
+                norm_score = raw_score / (raw_score + 1.5)
+                lexical_by_seg[seg_id] = max(lexical_by_seg.get(seg_id, 0.0), norm_score)
 
         if eligible_visual_ids and self.vision_embedder is not None:
             visual_query_vec = self.vision_embedder.embed_text_queries([query])[0]
@@ -243,23 +265,80 @@ class IndexingPipeline:
                 fetch_k,
             )
             for chunk_id, score in visual_matches:
+                if score <= 0.0:
+                    continue
                 seg_id = chunks_by_id[chunk_id].segment_id
-                scores = segment_scores.setdefault(seg_id, {})
-                scores["visual"] = max(scores.get("visual", float("-inf")), score)
+                visual_by_seg[seg_id] = max(visual_by_seg.get(seg_id, 0.0), score)
 
+        # Rank dictionaries for Reciprocal Rank Fusion (RRF) across dense, lexical, visual
+        dense_ranks = {
+            seg_id: rank
+            for rank, (seg_id, _) in enumerate(
+                sorted(dense_text_by_seg.items(), key=lambda item: item[1], reverse=True),
+                start=1,
+            )
+        }
+        lexical_ranks = {
+            seg_id: rank
+            for rank, (seg_id, _) in enumerate(
+                sorted(lexical_by_seg.items(), key=lambda item: item[1], reverse=True),
+                start=1,
+            )
+        }
+        visual_ranks = {
+            seg_id: rank
+            for rank, (seg_id, _) in enumerate(
+                sorted(visual_by_seg.items(), key=lambda item: item[1], reverse=True),
+                start=1,
+            )
+        }
+
+        candidate_seg_ids = set(dense_text_by_seg) | set(lexical_by_seg) | set(visual_by_seg)
         segments_by_id = {seg.segment_id: seg for seg in timeline.segments}
         hits: list[RetrievalHit] = []
-        for seg_id, modality_scores in segment_scores.items():
+        rrf_k = 20.0
+
+        for seg_id in candidate_seg_ids:
             seg = segments_by_id.get(seg_id)
             if seg is None:
                 continue
-            combined_score = round(sum(modality_scores.values()) / len(modality_scores), 6)
+
+            matched_modalities: list[str] = []
+            d_score = dense_text_by_seg.get(seg_id, 0.0)
+            l_score = lexical_by_seg.get(seg_id, 0.0)
+            v_score = visual_by_seg.get(seg_id, 0.0)
+
+            if d_score > 0.0:
+                matched_modalities.append("text")
+            if l_score > 0.0:
+                matched_modalities.append("lexical")
+            if v_score > 0.0:
+                matched_modalities.append("visual")
+
+            text_hybrid = 0.0
+            if d_score > 0.0 or l_score > 0.0:
+                text_hybrid = 0.65 * d_score + 0.35 * l_score
+
+            active_scores = [s for s in (text_hybrid, v_score) if s > 0.0]
+            base_score = sum(active_scores) / len(active_scores) if active_scores else 0.0
+
+            rrf_boost = 0.0
+            if seg_id in dense_ranks:
+                rrf_boost += 1.0 / (rrf_k + dense_ranks[seg_id])
+            if seg_id in lexical_ranks:
+                rrf_boost += 1.0 / (rrf_k + lexical_ranks[seg_id])
+            if seg_id in visual_ranks:
+                rrf_boost += 1.0 / (rrf_k + visual_ranks[seg_id])
+
+            # Small tie-breaking & consensus boost from RRF without inflating unrelated hits
+            final_score = round(min(1.0, base_score + 0.15 * rrf_boost), 6)
+
             hits.append(
                 RetrievalHit(
                     segment_id=seg.segment_id,
                     media_job_id=timeline.media_job_id,
-                    score=combined_score,
-                    matched_modalities=sorted(modality_scores.keys()),
+                    score=final_score,
+                    matched_modalities=sorted(matched_modalities),
                     start_seconds=seg.start_seconds,
                     end_seconds=seg.end_seconds,
                     text=seg.transcript_text,
@@ -270,6 +349,23 @@ class IndexingPipeline:
             )
 
         hits.sort(key=lambda h: h.score, reverse=True)
+        if self.reranker is not None and hits:
+            candidate_count = min(len(hits), max(top_k * 3, 12))
+            candidates = hits[:candidate_count]
+            passages = [
+                _segment_text_for_indexing(segments_by_id[h.segment_id]) for h in candidates
+            ]
+            rerank_scores = self.reranker.score_pairs(query, passages)
+            reranked: list[RetrievalHit] = []
+            for hit, rr_score in zip(candidates, rerank_scores, strict=True):
+                blended = round(0.60 * rr_score + 0.40 * hit.score, 6)
+                mods = sorted({*hit.matched_modalities, "reranked"})
+                reranked.append(
+                    hit.model_copy(update={"score": blended, "matched_modalities": mods})
+                )
+            reranked.sort(key=lambda h: h.score, reverse=True)
+            return reranked[:top_k]
+
         return hits[:top_k]
 
     @staticmethod

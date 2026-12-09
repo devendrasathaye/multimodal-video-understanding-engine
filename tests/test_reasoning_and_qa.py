@@ -25,7 +25,13 @@ from video_ai.reasoning.models import QuestionRequest
 from video_ai.reasoning.qa import GroundedQAService, build_bounded_context
 from video_ai.vision.models import KeyframeRecord, SceneBoundary, VisionArtefact
 from video_ai.vision.pipeline import DetectedScene, VisionPipeline
-from video_ai.vision.vlm import ExtractiveEvidenceBackend, OpenAICompatibleVLMBackend
+from video_ai.vision.vlm import (
+    BLIPCaptionerBackend,
+    ExtractiveEvidenceBackend,
+    OpenAICompatibleVLMBackend,
+    build_caption_backend,
+    build_vlm_backend,
+)
 
 
 class _StubVLM:
@@ -370,6 +376,83 @@ def test_extractive_backend_ranks_question_relevant_snippet() -> None:
     )
     answer = backend.answer_with_evidence("How is latency benchmarked with FAISS?", context, [])
     assert answer.startswith("[5.00s-9.00s] Next we benchmark retrieval latency using FAISS.")
+
+
+def test_build_bounded_context_expands_neighbor_segments() -> None:
+    """build_bounded_context appends adjacent context blocks without inflating citations."""
+    timeline = UnifiedTimeline(
+        media_job_id="job-nb",
+        duration_seconds=10.0,
+        duration_ms=10000,
+        fps=24.0,
+        segments=[
+            AlignedSegment(
+                segment_id="seg_0000",
+                media_job_id="job-nb",
+                start_seconds=0.0,
+                end_seconds=5.0,
+                start_ms=0,
+                end_ms=5000,
+                duration_seconds=5.0,
+                transcript_text="Primary matched sentence.",
+            ),
+            AlignedSegment(
+                segment_id="seg_0001",
+                media_job_id="job-nb",
+                start_seconds=5.0,
+                end_seconds=10.0,
+                start_ms=5000,
+                end_ms=10000,
+                duration_seconds=5.0,
+                transcript_text="Follow-up continuation in next scene.",
+            ),
+        ],
+    )
+    hits = [
+        RetrievalHit(
+            segment_id="seg_0000",
+            media_job_id="job-nb",
+            score=0.85,
+            start_seconds=0.0,
+            end_seconds=5.0,
+        )
+    ]
+
+    context, citations, _, _, _ = build_bounded_context(
+        hits,
+        timeline,
+        max_chars=2000,
+        max_frames=2,
+        neighbor_window=1,
+    )
+    assert len(citations) == 1
+    assert citations[0].segment_id == "seg_0000"
+    assert "Primary matched sentence." in context
+    assert "Follow-up continuation in next scene." in context
+
+
+def test_build_vlm_and_caption_backends_for_ollama_and_blip() -> None:
+    """Factory builders instantiate free local Ollama and BLIP backends cleanly."""
+    vlm = build_vlm_backend(
+        Settings(
+            vlm_backend="ollama",
+            vlm_model_name="qwen2.5vl:3b",
+            ollama_base_url="http://localhost:11434/v1",
+        )
+    )
+    assert isinstance(vlm, OpenAICompatibleVLMBackend)
+    assert vlm.api_base == "http://localhost:11434/v1"
+    assert vlm.model_name == "qwen2.5vl:3b"
+
+    assert build_caption_backend(Settings(enable_keyframe_captioning=False)) is None
+    cap = build_caption_backend(
+        Settings(
+            enable_keyframe_captioning=True,
+            caption_backend="blip",
+            caption_model_name="Salesforce/blip-image-captioning-base",
+        )
+    )
+    assert isinstance(cap, BLIPCaptionerBackend)
 
 
 @pytest.mark.asyncio

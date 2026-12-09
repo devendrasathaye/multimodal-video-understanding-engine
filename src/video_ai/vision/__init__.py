@@ -12,16 +12,19 @@ from video_ai.vision.pipeline import (
     select_keyframe_timestamps,
 )
 from video_ai.vision.vlm import (
+    BLIPCaptionerBackend,
     ExtractiveEvidenceBackend,
     HuggingFaceVLMBackend,
     OpenAICompatibleVLMBackend,
     VLMBackend,
     VLMError,
+    build_caption_backend,
     build_vlm_backend,
     caption_vision_keyframes,
 )
 
 __all__ = [
+    "BLIPCaptionerBackend",
     "DetectedScene",
     "ExtractiveEvidenceBackend",
     "HuggingFaceVLMBackend",
@@ -37,6 +40,7 @@ __all__ = [
     "VisionArtefact",
     "VisionExtractionError",
     "VisionPipeline",
+    "build_caption_backend",
     "build_vlm_backend",
     "caption_vision_keyframes",
     "select_keyframe_timestamps",

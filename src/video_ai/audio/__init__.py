@@ -14,6 +14,7 @@ from video_ai.audio.pipeline import (
     FasterWhisperBackend,
     PyannoteDiarizationBackend,
     assign_speakers,
+    regroup_segments_by_sentence,
 )
 
 __all__ = [
@@ -28,4 +29,5 @@ __all__ = [
     "TranscriptSegment",
     "WordTimestamp",
     "assign_speakers",
+    "regroup_segments_by_sentence",
 ]

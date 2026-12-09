@@ -1,5 +1,6 @@
 """Canonical media clock normalization and multimodal timeline construction."""
 
+import json
 import os
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from video_ai.config import Settings
 from video_ai.ingestion.models import JobManifest
 from video_ai.logging import get_logger
 from video_ai.vision.models import SceneBoundary, VisionArtefact
+from video_ai.vision.vlm import VLMBackend, build_caption_backend
 
 logger = get_logger(__name__)
 
@@ -257,15 +259,73 @@ def align_timeline(
 
 
 class AlignmentPipeline:
-    """Builds and caches the unified timeline JSON artefact for a video job."""
+    """Builds and caches the unified timeline JSON artefact (with optional VLM captions)."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        caption_backend: VLMBackend | None = None,
+    ) -> None:
         self.settings = settings
+        self.caption_backend: VLMBackend | None = caption_backend or build_caption_backend(settings)
 
     @staticmethod
     def artefact_path(job_dir: Path) -> Path:
         """Return the canonical timeline artefact path for a job."""
         return job_dir / "alignment" / "timeline.json"
+
+    @staticmethod
+    def captions_path(job_dir: Path) -> Path:
+        """Return the cached keyframe captions artefact path for a job."""
+        return job_dir / "vision" / "captions.json"
+
+    def _enrich_preview_captions(
+        self,
+        timeline: UnifiedTimeline,
+        job_dir: Path,
+        *,
+        force: bool = False,
+    ) -> UnifiedTimeline:
+        if self.caption_backend is None:
+            return timeline
+
+        cap_file = self.captions_path(job_dir)
+        captions: dict[str, str] = {}
+        if cap_file.is_file() and not force:
+            captions = json.loads(cap_file.read_text(encoding="utf-8"))
+
+        updated = False
+        for seg in timeline.segments:
+            if not seg.keyframes:
+                continue
+            preview_kf = next(
+                (k for k in seg.keyframes if k.image_path == seg.preview_frame_path),
+                seg.keyframes[0],
+            )
+            if preview_kf.frame_id in captions:
+                continue
+            img_path = Path(preview_kf.image_path)
+            if img_path.is_file():
+                captions[preview_kf.frame_id] = self.caption_backend.caption_frame(img_path)
+                updated = True
+
+        if updated or (captions and not cap_file.is_file()):
+            cap_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_cap = cap_file.with_suffix(".json.tmp")
+            tmp_cap.write_text(json.dumps(captions, indent=2), encoding="utf-8")
+            os.replace(tmp_cap, cap_file)
+
+        if not captions:
+            return timeline
+
+        for kf in timeline.keyframes:
+            if kf.frame_id in captions:
+                kf.caption = captions[kf.frame_id]
+        for seg in timeline.segments:
+            for kf in seg.keyframes:
+                if kf.frame_id in captions:
+                    kf.caption = captions[kf.frame_id]
+        return timeline
 
     def run(
         self,
@@ -295,6 +355,7 @@ class AlignmentPipeline:
             padding_seconds=self.settings.alignment_window_padding_seconds,
             min_segment_seconds=self.settings.min_aligned_segment_seconds,
         )
+        timeline = self._enrich_preview_captions(timeline, job_dir, force=force)
         self._write_artefact(out_path, timeline)
         logger.info(
             "alignment_completed",

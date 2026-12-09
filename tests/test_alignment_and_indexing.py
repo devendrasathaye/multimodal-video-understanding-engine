@@ -5,7 +5,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from video_ai.alignment.builder import align_timeline, seconds_to_ms
+from video_ai.alignment.builder import AlignmentPipeline, align_timeline, seconds_to_ms
 from video_ai.api.app import create_app
 from video_ai.audio.models import TranscriptArtefact, TranscriptSegment
 from video_ai.audio.pipeline import AudioPipeline
@@ -331,6 +331,235 @@ def test_align_timeline_coalesces_short_scenes_and_prevents_duplicates() -> None
         if "One continuous sentence spoken across rapid cuts." in seg.transcript_text
     ]
     assert len(matching) == 1
+
+
+def test_bm25_lexical_retrieval_finds_exact_terms_without_dense_signal(tmp_path: Path) -> None:
+    """Hybrid search surfaces exact BM25 lexical matches even when dense vectors return zero."""
+
+    class _ZeroTextEmbedder:
+        model_name = "zero-embedder"
+
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            return [[0.0, 0.0, 0.0, 0.0] for _ in texts]
+
+    settings, store = _seed_ingested_job(tmp_path, "job-bm25")
+    job_dir = store.job_dir("job-bm25")
+
+    transcript = TranscriptArtefact(
+        media_job_id="job-bm25",
+        model_name="stub",
+        segments=[
+            TranscriptSegment(
+                segment_id="asr_0000",
+                start=0.0,
+                end=4.0,
+                text="General introduction about architecture.",
+            ),
+            TranscriptSegment(
+                segment_id="asr_0001",
+                start=4.0,
+                end=8.0,
+                text="Special focus on Vought Rising trailer dialogue.",
+            ),
+        ],
+    )
+    vision = VisionArtefact(
+        media_job_id="job-bm25",
+        detector="stub",
+        scene_threshold=27.0,
+        scenes=[
+            SceneBoundary(
+                scene_id="scene_0000",
+                start_seconds=0.0,
+                end_seconds=4.0,
+                duration_seconds=4.0,
+                start_frame=0,
+                end_frame=96,
+            ),
+            SceneBoundary(
+                scene_id="scene_0001",
+                start_seconds=4.0,
+                end_seconds=8.0,
+                duration_seconds=4.0,
+                start_frame=96,
+                end_frame=192,
+            ),
+        ],
+        keyframes=[],
+    )
+    timeline = align_timeline(
+        media_job_id="job-bm25",
+        duration_seconds=8.0,
+        fps=24.0,
+        transcript=transcript,
+        vision=vision,
+    )
+
+    indexing = IndexingPipeline(
+        settings,
+        text_embedder=_ZeroTextEmbedder(),
+        vector_store=LocalVectorStore(),
+    )
+    indexing.index_timeline(timeline, job_dir)
+    hits = indexing.search(timeline, job_dir, "What is Vought Rising?", top_k=2)
+
+    assert len(hits) == 1
+    assert hits[0].segment_id == "seg_0001"
+    assert "lexical" in hits[0].matched_modalities
+    assert hits[0].score > 0.1
+
+
+def test_alignment_captions_silent_scenes_for_indexing_and_search(tmp_path: Path) -> None:
+    """AlignmentPipeline caches keyframe captions so silent visual scenes become searchable."""
+    settings, store = _seed_ingested_job(tmp_path, "job-cap")
+    job_dir = store.job_dir("job-cap")
+    manifest = store.load("job-cap")
+
+    kf_dir = job_dir / "vision/keyframes"
+    kf_dir.mkdir(parents=True, exist_ok=True)
+    img0 = kf_dir / "scene_0000_kf_00.jpg"
+    img0.write_bytes(b"jpg")
+
+    class _StubCaptioner:
+        model_name = "stub-blip"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def caption_frame(self, image_path: Path, *, prompt: str = "") -> str:
+            self.calls += 1
+            return "A red sports car driving across a bridge at sunset."
+
+        def answer_with_evidence(self, question: str, context_text: str, frame_paths: list[Path]):
+            return ""
+
+    transcript = TranscriptArtefact(media_job_id="job-cap", model_name="stub", segments=[])
+    vision = VisionArtefact(
+        media_job_id="job-cap",
+        detector="stub",
+        scene_threshold=27.0,
+        scenes=[
+            SceneBoundary(
+                scene_id="scene_0000",
+                start_seconds=0.0,
+                end_seconds=4.0,
+                duration_seconds=4.0,
+                start_frame=0,
+                end_frame=96,
+                keyframes=[
+                    KeyframeRecord(
+                        frame_id="scene_0000_kf_00",
+                        scene_id="scene_0000",
+                        timestamp_seconds=2.0,
+                        frame_index=48,
+                        image_path=str(img0),
+                    )
+                ],
+            )
+        ],
+        keyframes=[
+            KeyframeRecord(
+                frame_id="scene_0000_kf_00",
+                scene_id="scene_0000",
+                timestamp_seconds=2.0,
+                frame_index=48,
+                image_path=str(img0),
+            )
+        ],
+    )
+
+    captioner = _StubCaptioner()
+    align_pipe = AlignmentPipeline(settings, caption_backend=captioner)
+    timeline = align_pipe.run("job-cap", manifest, transcript, vision, job_dir)
+    assert captioner.calls == 1
+    assert timeline.segments[0].keyframes[0].caption == (
+        "A red sports car driving across a bridge at sunset."
+    )
+    assert (job_dir / "vision/captions.json").is_file()
+
+    indexing = IndexingPipeline(
+        settings,
+        text_embedder=HashingTextEmbedder(dimension=128),
+        vector_store=LocalVectorStore(),
+    )
+    indexing.index_timeline(timeline, job_dir)
+    hits = indexing.search(timeline, job_dir, "red sports car on bridge", top_k=1)
+    assert len(hits) == 1
+    assert hits[0].segment_id == "seg_0000"
+
+
+def test_indexing_pipeline_applies_reranker(tmp_path: Path) -> None:
+    """Reranker blends cross-encoder scores to promote the best semantic passage."""
+
+    class _StubReranker:
+        model_name = "stub-cross-encoder"
+
+        def score_pairs(self, query: str, texts: list[str]) -> list[float]:
+            return [0.95 if "precise" in t.lower() else 0.05 for t in texts]
+
+    settings, store = _seed_ingested_job(tmp_path, "job-rerank")
+    job_dir = store.job_dir("job-rerank")
+
+    transcript = TranscriptArtefact(
+        media_job_id="job-rerank",
+        model_name="stub",
+        segments=[
+            TranscriptSegment(
+                segment_id="asr_0000",
+                start=0.0,
+                end=4.0,
+                text="System latency benchmark benchmark benchmark overview.",
+            ),
+            TranscriptSegment(
+                segment_id="asr_0001",
+                start=4.0,
+                end=8.0,
+                text="Precise benchmark measurement of retrieval latency.",
+            ),
+        ],
+    )
+    vision = VisionArtefact(
+        media_job_id="job-rerank",
+        detector="stub",
+        scene_threshold=27.0,
+        scenes=[
+            SceneBoundary(
+                scene_id="scene_0000",
+                start_seconds=0.0,
+                end_seconds=4.0,
+                duration_seconds=4.0,
+                start_frame=0,
+                end_frame=96,
+            ),
+            SceneBoundary(
+                scene_id="scene_0001",
+                start_seconds=4.0,
+                end_seconds=8.0,
+                duration_seconds=4.0,
+                start_frame=96,
+                end_frame=192,
+            ),
+        ],
+        keyframes=[],
+    )
+    timeline = align_timeline(
+        media_job_id="job-rerank",
+        duration_seconds=8.0,
+        fps=24.0,
+        transcript=transcript,
+        vision=vision,
+    )
+
+    indexing = IndexingPipeline(
+        settings,
+        text_embedder=HashingTextEmbedder(dimension=128),
+        vector_store=LocalVectorStore(),
+        reranker=_StubReranker(),
+    )
+    indexing.index_timeline(timeline, job_dir)
+    hits = indexing.search(timeline, job_dir, "retrieval latency benchmark", top_k=2)
+    assert hits[0].segment_id == "seg_0001"
+    assert "reranked" in hits[0].matched_modalities
 
 
 def test_indexing_multimodal_search_and_temporal_filter(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@ from video_ai.logging import get_logger
 logger = get_logger(__name__)
 
 _ANON_SPEAKER_RE = re.compile(r"^SPEAKER_\d+$")
+_SENTENCE_END_RE = re.compile(r'[.!?]["\')\]]*$')
 
 
 class AudioExtractionError(RuntimeError):
@@ -70,6 +71,78 @@ def assign_speakers(
                 best_speaker = turn.speaker
         assigned.append(seg.model_copy(update={"speaker": best_speaker}))
     return assigned
+
+
+def regroup_segments_by_sentence(
+    segments: list[TranscriptSegment],
+    *,
+    max_pause_seconds: float = 1.5,
+    max_segment_seconds: float = 18.0,
+) -> list[TranscriptSegment]:
+    """Regroup word-timestamped segments into complete sentences across short pauses."""
+    if not segments or not any(seg.words for seg in segments):
+        return segments
+
+    regrouped: list[TranscriptSegment] = []
+    buf_words: list[WordTimestamp] = []
+    buf_speaker: str | None = None
+    buf_logprobs: list[float] = []
+
+    def _flush() -> None:
+        if not buf_words:
+            return
+        text = " ".join(w.word.strip() for w in buf_words if w.word.strip()).strip()
+        if not text:
+            buf_words.clear()
+            buf_logprobs.clear()
+            return
+        avg_lp = round(sum(buf_logprobs) / len(buf_logprobs), 4) if buf_logprobs else None
+        regrouped.append(
+            TranscriptSegment(
+                segment_id=f"asr_{len(regrouped):04d}",
+                start=buf_words[0].start,
+                end=buf_words[-1].end,
+                text=text,
+                speaker=buf_speaker,
+                words=list(buf_words),
+                avg_logprob=avg_lp,
+            )
+        )
+        buf_words.clear()
+        buf_logprobs.clear()
+
+    for seg in segments:
+        if not seg.words:
+            _flush()
+            regrouped.append(seg.model_copy(update={"segment_id": f"asr_{len(regrouped):04d}"}))
+            continue
+
+        for word in seg.words:
+            if not word.word.strip():
+                continue
+            if buf_words:
+                pause = word.start - buf_words[-1].end
+                span = word.end - buf_words[0].start
+                speaker_changed = seg.speaker != buf_speaker
+                prev_ended_sentence = bool(_SENTENCE_END_RE.search(buf_words[-1].word.strip()))
+                if (
+                    prev_ended_sentence
+                    or speaker_changed
+                    or pause > max_pause_seconds
+                    or span > max_segment_seconds
+                ):
+                    _flush()
+
+            if not buf_words:
+                buf_speaker = seg.speaker
+                if seg.avg_logprob is not None:
+                    buf_logprobs.append(seg.avg_logprob)
+            elif seg.avg_logprob is not None and seg.avg_logprob not in buf_logprobs:
+                buf_logprobs.append(seg.avg_logprob)
+            buf_words.append(word)
+
+    _flush()
+    return regrouped
 
 
 class FasterWhisperBackend:
@@ -261,6 +334,8 @@ class AudioPipeline:
             turns = self.diarization_backend.diarize(audio_path)
             segments = assign_speakers(segments, turns)
             diarization_used = True
+
+        segments = regroup_segments_by_sentence(segments)
 
         artefact = TranscriptArtefact(
             media_job_id=media_job_id,

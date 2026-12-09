@@ -9,11 +9,11 @@ A modular Python & FastAPI engine for **temporal video understanding** across vi
 Naive video summarizers treat a video as either a single image or an unaligned wall of transcript text, losing temporal order, speaker transitions, and visual context. This engine solves that by combining:
 
 - **Deterministic media processing** (`FFmpeg` / `ffprobe`) for reproducible stream inspection and normalized audio.
-- **Parallel modality extraction** (`faster-whisper` ASR + VAD + optional anonymous diarization running concurrently with `PySceneDetect` + single-pass `OpenCV` keyframe extraction).
-- **Canonical timeline alignment** that merges rapid visual cuts (`min_aligned_segment_seconds`) and maps each speech utterance uniquely without duplication.
-- **Timestamp-aware multimodal retrieval & grounded QA** (`SentenceTransformers` / `CLIP` + `Local` / `FAISS` / `Qdrant`, plus pluggable `Extractive`, `HuggingFace`, or `OpenAI-compatible` VLMs).
-- **Resumable stage execution** via atomic `manifest.json` checkpoints and Redis-backed `Celery` workers.
-- **Video AI Studio UI** (`GET /`) in a clean light-theme workspace with drag-and-drop upload, live stage polling, playback-synced timeline highlighting, and clickable timestamp citations.
+- **Parallel modality extraction** (`faster-whisper` ASR + sentence-boundary regrouping + VAD + optional anonymous diarization running concurrently with `PySceneDetect` + single-pass `OpenCV` keyframe extraction).
+- **Canonical timeline alignment** that merges rapid visual cuts (`min_aligned_segment_seconds`), maps each speech utterance uniquely without duplication, and optionally captions preview keyframes (`BLIP` / `HF` / `Ollama`).
+- **Hybrid retrieval & grounded QA** (Dense `SentenceTransformers` + Okapi `BM25` + optional `CLIP` fused with RRF and `CrossEncoder` reranking, plus pluggable `Extractive`, `Ollama`, `HuggingFace`, or `OpenAI-compatible` VLMs).
+- **Resumable stage execution** via atomic `manifest.json` checkpoints, warm-cached `Celery` + `Redis` workers, and non-blocking `202` async dispatch.
+- **Video AI Studio UI** (`GET /`) in a clean light-theme workspace with drag-and-drop upload, live 1s stage polling, playback-synced timeline highlighting, and clickable timestamp citations.
 
 ---
 
@@ -33,11 +33,11 @@ flowchart LR
     Worker --> Runner
     Ingest <-->|"stage state & cache"| Runner
 
-    Runner --> Audio["AudioPipeline (faster-whisper + VAD + Diarization)"]
+    Runner --> Audio["AudioPipeline (faster-whisper + Sentence Regrouping)"]
     Runner --> Vision["VisionPipeline (PySceneDetect + Single-Pass OpenCV)"]
-    Audio --> Align["AlignmentPipeline (Canonical Clock + Coalescing)"]
+    Audio --> Align["AlignmentPipeline (Canonical Clock + Coalescing + BLIP Captions)"]
     Vision --> Align
-    Align --> Index["IndexingPipeline (SentenceTransformers / CLIP + VectorStore)"]
+    Align --> Index["IndexingPipeline (Dense + BM25 + CLIP + CrossEncoder Reranker)"]
 
     API -->|"POST /ask"| QA["GroundedQAService (Bounded Context + Citations)"]
     Index --> QA
@@ -62,8 +62,8 @@ See [docs/architecture.md](docs/architecture.md) for the full sequence diagram, 
 │   ├── media/                  # FFmpeg / ffprobe wrapper
 │   ├── audio/                  # faster-whisper ASR, VAD, optional anonymous diarization
 │   ├── vision/                 # PySceneDetect, single-pass OpenCV keyframes, VLM clients
-│   ├── alignment/              # Canonical clock, scene coalescing, unified timeline
-│   ├── indexing/               # Text/CLIP embedders & Local / FAISS / Qdrant vector stores
+│   ├── alignment/              # Canonical clock, scene coalescing, cached BLIP captions
+│   ├── indexing/               # Dense + Okapi BM25 + CLIP, RRF, CrossEncoder reranker, stores
 │   ├── reasoning/              # Bounded context assembly & evidence-grounded QA
 │   ├── evals/                  # WER/CER, Scene P/R/F1, Recall@K/MRR/nDCG, Grounding, System metrics
 │   └── api/                    # FastAPI app, REST endpoints, media/frame serving, Studio UI
@@ -122,17 +122,20 @@ Optional extras in [pyproject.toml](pyproject.toml):
 
 ## Configuration (`.env`)
 
-By default, QA runs in zero-cost `extractive` mode (`VIDEO_AI_VLM_BACKEND=extractive`). To enable generative multimodal VLM answers (inspecting retrieved keyframes + transcripts), configure an OpenAI-compatible endpoint or local Hugging Face VLM in `.env`:
+By default, QA runs in zero-cost `extractive` mode (`VIDEO_AI_VLM_BACKEND=extractive`). You can enable free local open-weights visual understanding, keyframe captioning, cross-encoder reranking, or a free local **Ollama** VLM with zero paid API keys:
 
 ```env
-# Optional: generative multimodal VLM for Question Answering
-VIDEO_AI_VLM_BACKEND=openai_compatible
-VIDEO_AI_VLM_API_BASE=https://api.openai.com/v1
-VIDEO_AI_VLM_MODEL_NAME=gpt-4o-mini
-VIDEO_AI_VLM_API_KEY=your_api_key_here
+# Free local generative VLM via Ollama (https://ollama.com)
+VIDEO_AI_VLM_BACKEND=ollama
+VIDEO_AI_VLM_MODEL_NAME=qwen2.5vl:3b
 
-# Optional: index keyframe visual embeddings via CLIP
+# Free local open-weights keyframe captioning (BLIP) & visual search (CLIP)
+VIDEO_AI_ENABLE_KEYFRAME_CAPTIONING=true
+VIDEO_AI_CAPTION_BACKEND=blip
 VIDEO_AI_ENABLE_VISUAL_INDEXING=true
+
+# Free local cross-encoder reranker (enabled by default in compose.yaml)
+VIDEO_AI_ENABLE_RERANKER=true
 ```
 
 See [.env.example](.env.example) for all supported `VIDEO_AI_*` settings.
@@ -179,7 +182,7 @@ ruff format --check .
 pytest -v
 ```
 
-Latest verified test run: **39 passed, 1 skipped** (`test_ffmpeg_end_to_end_integration` is skipped when `ffmpeg`/`ffprobe` are not installed on the local host `PATH`, and executes in CI / Docker where `ffmpeg` is installed).
+Latest verified test run: **45 passed, 1 skipped** (`test_ffmpeg_end_to_end_integration` is skipped when `ffmpeg`/`ffprobe` are not installed on the local host `PATH`, and executes in CI / Docker where `ffmpeg` is installed).
 
 ### Reproducible Evaluation Harness
 
@@ -189,10 +192,10 @@ Run per-modality and end-to-end metrics against [evals/annotations/sample_01.jso
 python scripts/run_eval.py
 ```
 
-Measured baseline on `sample_01` (Windows 11, Python 3.13.17, `hashing:256` text embedder, `extractive:grounded` QA backend, reference annotations):
-- **Retrieval (`query_count=4`):** `Recall@1 = 0.50`, `Recall@3 = 1.00`, `Recall@5 = 1.00`, `MRR = 0.7083`, `nDCG@5 = 0.7827`
-- **Answer Grounding (`case_count=5`):** `claim_support_rate = 1.00`, `insufficient_evidence_accuracy = 1.00`, `timestamp_tolerance_accuracy = 1.00`, `event_order_accuracy = 1.00`
-- **System:** `0.0442s` total (`0.2212s` / video min), `0.0983 MB` peak traced memory, `13,514 bytes` storage, `0.0` failure rate
+Measured baseline on `sample_01` (Windows 11, Python 3.13.17, `hashing:256` + Okapi BM25 hybrid retrieval, `extractive:grounded` QA backend, reference annotations):
+- **Retrieval (`query_count=4`):** `Recall@1 = 0.75`, `Recall@3 = 0.75`, `Recall@5 = 0.75`, `MRR = 0.75`, `nDCG@5 = 0.75`
+- **Answer Grounding (`case_count=5`):** `claim_support_rate = 1.00`, `insufficient_evidence_accuracy = 1.00`, `timestamp_tolerance_accuracy = 0.75`, `event_order_accuracy = 1.00`
+- **System:** `0.0453s` total (`0.2265s` / video min), `0.0869 MB` peak traced memory, `12,457 bytes` storage, `0.0` failure rate
 
 Full methodology and caveats are documented in [docs/benchmarks.md](docs/benchmarks.md).
 
@@ -201,14 +204,15 @@ Full methodology and caveats are documented in [docs/benchmarks.md](docs/benchma
 ## Scope Boundaries & Known Limitations
 
 - **Explicit Exclusions:** Real-time multi-camera/RTSP surveillance, face or real-world speaker identity recognition (diarization emits anonymous `SPEAKER_00` labels only), emotion/sensitive-trait inference, and training foundation models from scratch.
-- **Default QA Mode:** Out of the box without a remote/local VLM configured, QA uses `ExtractiveEvidenceBackend`; configure `openai_compatible` or `hf` in `.env` for generative multimodal reasoning over keyframes + transcripts.
+- **Default QA Mode:** Out of the box without a local/remote VLM configured, QA uses `ExtractiveEvidenceBackend`; configure `ollama`, `hf`, or `openai_compatible` in `.env` for generative multimodal reasoning over keyframes + transcripts.
 - **Storage:** Per-job artefacts (`data/jobs/<id>/`) are stored on local or mounted Docker volume storage rather than cloud object storage (S3/GCS).
 
 ---
 
 ## Documentation
 
-- [Architecture & Implementation Summary](docs/architecture.md)
+- [Implementation Summary (Phase 0 to Current State)](docs/implementation_summary.md)
+- [Architecture & Sequence Diagrams](docs/architecture.md)
 - [API Reference](docs/api.md)
 - [Benchmarks & Evaluation](docs/benchmarks.md)
 - [Privacy, Rights & Licensing](docs/privacy_and_rights.md)

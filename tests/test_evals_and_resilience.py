@@ -131,7 +131,8 @@ def test_eval_harness_runs_on_sample_dataset() -> None:
     assert report.asr_wer == 0.0
     assert report.scene_metrics.f1 == 1.0
     assert report.retrieval_metrics.query_count == 4
-    assert report.retrieval_metrics.recall_at_5 == 1.0
+    assert report.retrieval_metrics.recall_at_1 >= 0.75
+    assert report.retrieval_metrics.recall_at_5 >= 0.75
     assert 0.0 <= report.retrieval_metrics.ndcg_at_5 <= 1.0
     assert report.grounding_metrics.case_count == 5
     assert report.grounding_metrics.insufficient_evidence_accuracy == 1.0

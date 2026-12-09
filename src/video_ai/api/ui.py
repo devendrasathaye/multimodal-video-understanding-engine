@@ -468,8 +468,16 @@ _UI_HTML = """<!DOCTYPE html>
         const speakers = seg.speakers && seg.speakers.length
           ? `<span class="badge">${seg.speakers.map(escapeHtml).join(", ")}</span>`
           : "";
+        const captions = (seg.keyframes || [])
+          .map((k) => k.caption)
+          .filter(Boolean);
+        const captionHtml = captions.length
+          ? `<div class="muted" style="font-size: 0.8rem; margin-top: 0.25rem;"><strong>Visual:</strong> ${escapeHtml(captions[0])}</div>`
+          : "";
         const textHtml = seg.transcript_text
           ? escapeHtml(seg.transcript_text)
+          : captions.length
+          ? ""
           : '<span class="muted">Visual scene segment</span>';
         return `
           <div class="seg-item" data-start="${seg.start_seconds}" data-end="${seg.end_seconds}">
@@ -483,6 +491,7 @@ _UI_HTML = """<!DOCTYPE html>
                 ${speakers}
               </div>
               <div style="font-size: 0.9rem;">${textHtml}</div>
+              ${captionHtml}
             </div>
           </div>
         `;

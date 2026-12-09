@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile
     ports:
       - "8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       VIDEO_AI_ENVIRONMENT: development
       VIDEO_AI_LOG_LEVEL: INFO
@@ -17,11 +19,17 @@ services:
       VIDEO_AI_REDIS_URL: redis://redis:6379/0
       VIDEO_AI_VECTOR_BACKEND: ${VIDEO_AI_VECTOR_BACKEND:-local}
       VIDEO_AI_ENABLE_VISUAL_INDEXING: ${VIDEO_AI_ENABLE_VISUAL_INDEXING:-false}
+      VIDEO_AI_ENABLE_RERANKER: ${VIDEO_AI_ENABLE_RERANKER:-true}
+      VIDEO_AI_RERANKER_MODEL: ${VIDEO_AI_RERANKER_MODEL:-cross-encoder/ms-marco-MiniLM-L-6-v2}
       VIDEO_AI_MIN_ALIGNED_SEGMENT_SECONDS: ${VIDEO_AI_MIN_ALIGNED_SEGMENT_SECONDS:-2.5}
+      VIDEO_AI_ENABLE_KEYFRAME_CAPTIONING: ${VIDEO_AI_ENABLE_KEYFRAME_CAPTIONING:-false}
+      VIDEO_AI_CAPTION_BACKEND: ${VIDEO_AI_CAPTION_BACKEND:-none}
+      VIDEO_AI_CAPTION_MODEL_NAME: ${VIDEO_AI_CAPTION_MODEL_NAME:-Salesforce/blip-image-captioning-base}
       VIDEO_AI_VLM_BACKEND: ${VIDEO_AI_VLM_BACKEND:-extractive}
       VIDEO_AI_VLM_MODEL_NAME: ${VIDEO_AI_VLM_MODEL_NAME:-Qwen/Qwen2-VL-2B-Instruct}
       VIDEO_AI_VLM_API_BASE: ${VIDEO_AI_VLM_API_BASE:-}
       VIDEO_AI_VLM_API_KEY: ${VIDEO_AI_VLM_API_KEY:-}
+      VIDEO_AI_OLLAMA_BASE_URL: ${VIDEO_AI_OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
     volumes:
       - ./data:/app/data
     healthcheck:
@@ -47,6 +55,8 @@ services:
       context: .
       dockerfile: Dockerfile
     command: ["celery", "-A", "workers.tasks.celery_app", "worker", "--loglevel=info"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       VIDEO_AI_ENVIRONMENT: development
       VIDEO_AI_LOG_LEVEL: INFO
@@ -59,11 +69,17 @@ services:
       VIDEO_AI_REDIS_URL: redis://redis:6379/0
       VIDEO_AI_VECTOR_BACKEND: ${VIDEO_AI_VECTOR_BACKEND:-local}
       VIDEO_AI_ENABLE_VISUAL_INDEXING: ${VIDEO_AI_ENABLE_VISUAL_INDEXING:-false}
+      VIDEO_AI_ENABLE_RERANKER: ${VIDEO_AI_ENABLE_RERANKER:-true}
+      VIDEO_AI_RERANKER_MODEL: ${VIDEO_AI_RERANKER_MODEL:-cross-encoder/ms-marco-MiniLM-L-6-v2}
       VIDEO_AI_MIN_ALIGNED_SEGMENT_SECONDS: ${VIDEO_AI_MIN_ALIGNED_SEGMENT_SECONDS:-2.5}
+      VIDEO_AI_ENABLE_KEYFRAME_CAPTIONING: ${VIDEO_AI_ENABLE_KEYFRAME_CAPTIONING:-false}
+      VIDEO_AI_CAPTION_BACKEND: ${VIDEO_AI_CAPTION_BACKEND:-none}
+      VIDEO_AI_CAPTION_MODEL_NAME: ${VIDEO_AI_CAPTION_MODEL_NAME:-Salesforce/blip-image-captioning-base}
       VIDEO_AI_VLM_BACKEND: ${VIDEO_AI_VLM_BACKEND:-extractive}
       VIDEO_AI_VLM_MODEL_NAME: ${VIDEO_AI_VLM_MODEL_NAME:-Qwen/Qwen2-VL-2B-Instruct}
       VIDEO_AI_VLM_API_BASE: ${VIDEO_AI_VLM_API_BASE:-}
       VIDEO_AI_VLM_API_KEY: ${VIDEO_AI_VLM_API_KEY:-}
+      VIDEO_AI_OLLAMA_BASE_URL: ${VIDEO_AI_OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
     volumes:
       - ./data:/app/data
     depends_on:

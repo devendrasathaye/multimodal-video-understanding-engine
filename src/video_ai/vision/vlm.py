@@ -129,8 +129,59 @@ class ExtractiveEvidenceBackend:
         return " ".join(top_snippets)
 
 
+class BLIPCaptionerBackend:
+    """Lightweight open-weights BLIP image captioning backend (BSD-3)."""
+
+    def __init__(self, model_name: str = "Salesforce/blip-image-captioning-base") -> None:
+        self.model_name = model_name
+        self._processor = None
+        self._model = None
+        self._extractive = ExtractiveEvidenceBackend()
+
+    def _load(self):
+        if self._model is None or self._processor is None:
+            try:
+                import torch
+                from PIL import Image
+                from transformers import BlipForConditionalGeneration, BlipProcessor
+            except ImportError as exc:
+                raise VLMError(
+                    "transformers, torch, and pillow are required for BLIP captioning."
+                ) from exc
+            self._torch = torch
+            self._image_cls = Image
+            self._processor = BlipProcessor.from_pretrained(self.model_name)
+            self._model = BlipForConditionalGeneration.from_pretrained(self.model_name)
+            self._model.eval()
+        return self._processor, self._model
+
+    def caption_frame(
+        self,
+        image_path: Path,
+        *,
+        prompt: str = "Describe what is visually shown in this video frame concisely.",
+    ) -> str:
+        if not image_path.is_file():
+            raise VLMError(f"Keyframe image not found: {image_path}")
+        processor, model = self._load()
+        with self._image_cls.open(image_path) as img:
+            rgb = img.convert("RGB")
+            inputs = processor(images=rgb, return_tensors="pt")
+        with self._torch.no_grad():
+            output_ids = model.generate(**inputs, max_new_tokens=40)
+        return str(processor.decode(output_ids[0], skip_special_tokens=True)).strip()
+
+    def answer_with_evidence(
+        self,
+        question: str,
+        context_text: str,
+        frame_paths: list[Path],
+    ) -> str:
+        return self._extractive.answer_with_evidence(question, context_text, frame_paths)
+
+
 class OpenAICompatibleVLMBackend:
-    """Remote OpenAI-compatible multimodal chat completions VLM client."""
+    """Remote or local (e.g. Ollama) OpenAI-compatible multimodal chat completions client."""
 
     def __init__(
         self,
@@ -175,7 +226,7 @@ class OpenAICompatibleVLMBackend:
             data = response.json()
             return str(data["choices"][0]["message"]["content"]).strip()
         except Exception as exc:
-            raise VLMError(f"Remote VLM request failed: {exc}") from exc
+            raise VLMError(f"VLM request failed ({url}): {exc}") from exc
 
     def caption_frame(
         self,
@@ -312,7 +363,14 @@ class HuggingFaceVLMBackend:
 
 
 def build_vlm_backend(settings: Settings) -> VLMBackend:
-    """Instantiate the configured VLM backend."""
+    """Instantiate the configured VLM backend for grounded QA."""
+    if settings.vlm_backend == "ollama":
+        return OpenAICompatibleVLMBackend(
+            api_base=settings.vlm_api_base or settings.ollama_base_url,
+            model_name=settings.vlm_model_name,
+            api_key=settings.vlm_api_key or "ollama",
+            timeout_seconds=settings.vlm_timeout_seconds,
+        )
     if settings.vlm_backend == "openai_compatible":
         if not settings.vlm_api_base:
             raise VLMError("VIDEO_AI_VLM_API_BASE must be set for openai_compatible backend.")
@@ -325,6 +383,33 @@ def build_vlm_backend(settings: Settings) -> VLMBackend:
     if settings.vlm_backend == "hf":
         return HuggingFaceVLMBackend(model_name=settings.vlm_model_name)
     return ExtractiveEvidenceBackend()
+
+
+def build_caption_backend(settings: Settings) -> VLMBackend | None:
+    """Instantiate the configured keyframe captioning backend, if enabled."""
+    if not settings.enable_keyframe_captioning or settings.caption_backend == "none":
+        return None
+    if settings.caption_backend == "blip":
+        return BLIPCaptionerBackend(model_name=settings.caption_model_name)
+    if settings.caption_backend == "hf":
+        return HuggingFaceVLMBackend(model_name=settings.caption_model_name)
+    if settings.caption_backend == "ollama":
+        return OpenAICompatibleVLMBackend(
+            api_base=settings.vlm_api_base or settings.ollama_base_url,
+            model_name=settings.caption_model_name,
+            api_key=settings.vlm_api_key or "ollama",
+            timeout_seconds=settings.vlm_timeout_seconds,
+        )
+    if settings.caption_backend == "openai_compatible":
+        if not settings.vlm_api_base:
+            raise VLMError("VIDEO_AI_VLM_API_BASE must be set for openai_compatible captioning.")
+        return OpenAICompatibleVLMBackend(
+            api_base=settings.vlm_api_base,
+            model_name=settings.caption_model_name,
+            api_key=settings.vlm_api_key,
+            timeout_seconds=settings.vlm_timeout_seconds,
+        )
+    return None
 
 
 def caption_vision_keyframes(
