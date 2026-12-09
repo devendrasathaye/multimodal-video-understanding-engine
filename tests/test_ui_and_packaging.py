@@ -26,6 +26,7 @@ async def test_ui_homepage_renders(tmp_path: Path) -> None:
     assert "Video AI Studio" in response.text
     assert "--bg: #f4f7fb" in response.text
     assert "authorizedCheck" in response.text
+    assert "if (await checkOnce())" in response.text
     assert "/ask" in response.text
 
 

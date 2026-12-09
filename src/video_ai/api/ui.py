@@ -569,35 +569,46 @@ _UI_HTML = """<!DOCTYPE html>
 
     async function pollUntilDone(jobId) {
       stopPolling();
+      let inFlight = false;
       const checkOnce = async () => {
-        const res = await fetch(`/videos/${encodeURIComponent(jobId)}/status`);
-        if (!res.ok) {
-          stopPolling();
-          return;
-        }
-        const st = await res.json();
-        renderStageBadges(st.stages);
-        if (st.overall_status === "completed") {
-          stopPolling();
-          uploadStatus.textContent = "Ready!";
-          await refreshJobs(jobId);
-        } else if (st.overall_status === "failed") {
-          stopPolling();
-          const firstErr = Object.values(st.errors || {})[0] || "Stage failed";
-          uploadStatus.textContent = `Processing failed: ${firstErr}`;
-          await refreshJobs(jobId);
-        } else {
+        if (inFlight) return true;
+        inFlight = true;
+        try {
+          const res = await fetch(`/videos/${encodeURIComponent(jobId)}/status`);
+          if (!res.ok) {
+            return false;
+          }
+          const st = await res.json();
+          renderStageBadges(st.stages);
+          if (st.overall_status === "completed") {
+            uploadStatus.textContent = "Ready!";
+            await refreshJobs(jobId);
+            return false;
+          }
+          if (st.overall_status === "failed") {
+            const firstErr = Object.values(st.errors || {})[0] || "Stage failed";
+            uploadStatus.textContent = `Processing failed: ${firstErr}`;
+            await refreshJobs(jobId);
+            return false;
+          }
           const running = Object.entries(st.stages)
             .filter(([, r]) => r.status === "running")
             .map(([n]) => n.replace(/_/g, " "));
           uploadStatus.textContent = running.length
             ? `Running: ${running.join(" + ")}...`
             : "Processing in background...";
+          return true;
+        } finally {
+          inFlight = false;
         }
       };
-      await checkOnce();
-      if (pollTimer === null) {
-        pollTimer = setInterval(checkOnce, 1000);
+
+      if (await checkOnce()) {
+        pollTimer = setInterval(async () => {
+          if (!(await checkOnce())) {
+            stopPolling();
+          }
+        }, 1000);
       }
     }
 
