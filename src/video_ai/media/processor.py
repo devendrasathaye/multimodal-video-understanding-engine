@@ -213,11 +213,13 @@ class MediaPreprocessor:
                 channels=settings.audio_channels,
             )
 
-        frame_paths = self.extract_frames(
-            video_path,
-            frames_dir,
-            fps=settings.frame_sample_fps,
-        )
+        frame_paths: list[Path] = []
+        if settings.extract_sampled_frames:
+            frame_paths = self.extract_frames(
+                video_path,
+                frames_dir,
+                fps=settings.frame_sample_fps,
+            )
 
         thumb_ts = min(1.0, max(0.0, metadata.duration_seconds * 0.5))
         thumbnail_path = self.extract_thumbnail(

@@ -1,11 +1,13 @@
 FROM python:3.11-slim
 
+ARG PIP_EXTRAS=worker,media,audio,indexing
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --shell /bin/bash appuser
@@ -14,9 +16,14 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
+COPY workers/ ./workers/
 
 RUN pip install --upgrade pip \
-    && pip install . \
+    && if [ -n "$PIP_EXTRAS" ]; then \
+        pip install --extra-index-url https://download.pytorch.org/whl/cpu ".[${PIP_EXTRAS}]"; \
+    else \
+        pip install .; \
+    fi \
     && mkdir -p /app/data \
     && chown -R appuser:appuser /app
 

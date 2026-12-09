@@ -1,0 +1,47 @@
+{
+  "dataset_id": "sample_01",
+  "description": "Synthetic 12-second labelled benchmark clip with 3 scenes and 3 transcript segments.",
+  "duration_seconds": 12.0,
+  "fps": 24.0,
+  "ground_truth_transcript": "First we validate the uploaded video format and authorization metadata. Next we extract speech timestamps and scene boundaries. Finally we align events onto one canonical timeline.",
+  "ground_truth_segments": [
+    {
+      "segment_id": "gt_asr_0",
+      "start": 0.2,
+      "end": 3.8,
+      "text": "First we validate the uploaded video format and authorization metadata.",
+      "speaker": "SPEAKER_00"
+    },
+    {
+      "segment_id": "gt_asr_1",
+      "start": 4.2,
+      "end": 7.8,
+      "text": "Next we extract speech timestamps and scene boundaries.",
+      "speaker": "SPEAKER_01"
+    },
+    {
+      "segment_id": "gt_asr_2",
+      "start": 8.2,
+      "end": 11.7,
+      "text": "Finally we align events onto one canonical timeline.",
+      "speaker": "SPEAKER_00"
+    }
+  ],
+  "ground_truth_scenes": [
+    {
+      "scene_id": "gt_scene_0",
+      "start": 0.0,
+      "end": 4.0
+    },
+    {
+      "scene_id": "gt_scene_1",
+      "start": 4.0,
+      "end": 8.0
+    },
+    {
+      "scene_id": "gt_scene_2",
+      "start": 8.0,
+      "end": 12.0
+    }
+  ]
+}

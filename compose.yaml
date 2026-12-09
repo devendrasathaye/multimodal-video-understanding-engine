@@ -10,8 +10,60 @@ services:
       VIDEO_AI_LOG_LEVEL: INFO
       VIDEO_AI_LOG_JSON: "true"
       VIDEO_AI_DATA_DIR: /app/data
+      HF_HOME: /app/data/.cache/huggingface
+      VIDEO_AI_EXTRACT_SAMPLED_FRAMES: "false"
+      VIDEO_AI_CELERY_ENABLED: ${VIDEO_AI_CELERY_ENABLED:-true}
       VIDEO_AI_DATABASE_URL: postgresql+psycopg://video_ai:${POSTGRES_PASSWORD:-video_ai}@postgres:5432/video_ai
       VIDEO_AI_REDIS_URL: redis://redis:6379/0
+      VIDEO_AI_VECTOR_BACKEND: ${VIDEO_AI_VECTOR_BACKEND:-local}
+      VIDEO_AI_ENABLE_VISUAL_INDEXING: ${VIDEO_AI_ENABLE_VISUAL_INDEXING:-false}
+      VIDEO_AI_MIN_ALIGNED_SEGMENT_SECONDS: ${VIDEO_AI_MIN_ALIGNED_SEGMENT_SECONDS:-2.5}
+      VIDEO_AI_VLM_BACKEND: ${VIDEO_AI_VLM_BACKEND:-extractive}
+      VIDEO_AI_VLM_MODEL_NAME: ${VIDEO_AI_VLM_MODEL_NAME:-Qwen/Qwen2-VL-2B-Instruct}
+      VIDEO_AI_VLM_API_BASE: ${VIDEO_AI_VLM_API_BASE:-}
+      VIDEO_AI_VLM_API_KEY: ${VIDEO_AI_VLM_API_KEY:-}
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["celery", "-A", "workers.tasks.celery_app", "worker", "--loglevel=info"]
+    environment:
+      VIDEO_AI_ENVIRONMENT: development
+      VIDEO_AI_LOG_LEVEL: INFO
+      VIDEO_AI_LOG_JSON: "true"
+      VIDEO_AI_DATA_DIR: /app/data
+      HF_HOME: /app/data/.cache/huggingface
+      VIDEO_AI_EXTRACT_SAMPLED_FRAMES: "false"
+      VIDEO_AI_CELERY_ENABLED: ${VIDEO_AI_CELERY_ENABLED:-true}
+      VIDEO_AI_DATABASE_URL: postgresql+psycopg://video_ai:${POSTGRES_PASSWORD:-video_ai}@postgres:5432/video_ai
+      VIDEO_AI_REDIS_URL: redis://redis:6379/0
+      VIDEO_AI_VECTOR_BACKEND: ${VIDEO_AI_VECTOR_BACKEND:-local}
+      VIDEO_AI_ENABLE_VISUAL_INDEXING: ${VIDEO_AI_ENABLE_VISUAL_INDEXING:-false}
+      VIDEO_AI_MIN_ALIGNED_SEGMENT_SECONDS: ${VIDEO_AI_MIN_ALIGNED_SEGMENT_SECONDS:-2.5}
+      VIDEO_AI_VLM_BACKEND: ${VIDEO_AI_VLM_BACKEND:-extractive}
+      VIDEO_AI_VLM_MODEL_NAME: ${VIDEO_AI_VLM_MODEL_NAME:-Qwen/Qwen2-VL-2B-Instruct}
+      VIDEO_AI_VLM_API_BASE: ${VIDEO_AI_VLM_API_BASE:-}
+      VIDEO_AI_VLM_API_KEY: ${VIDEO_AI_VLM_API_KEY:-}
     volumes:
       - ./data:/app/data
     depends_on:

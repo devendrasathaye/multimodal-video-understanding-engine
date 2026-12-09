@@ -1,0 +1,66 @@
+{
+  "dataset_id": "sample_01",
+  "questions": [
+    {
+      "question_id": "q_01",
+      "question": "What is validated first when uploading a video?",
+      "expected_insufficient": false,
+      "expected_keywords": ["format", "authorization", "metadata"],
+      "expected_interval": {
+        "start": 0.0,
+        "end": 4.0
+      },
+      "ordered_expected_intervals": []
+    },
+    {
+      "question_id": "q_02",
+      "question": "Which signals are extracted in the second scene?",
+      "expected_insufficient": false,
+      "expected_keywords": ["speech", "timestamps", "scene"],
+      "expected_interval": {
+        "start": 4.0,
+        "end": 8.0
+      },
+      "ordered_expected_intervals": []
+    },
+    {
+      "question_id": "q_03",
+      "question": "What happens after extracting speech and scenes?",
+      "expected_insufficient": false,
+      "expected_keywords": ["align", "canonical", "timeline"],
+      "expected_interval": {
+        "start": 8.0,
+        "end": 12.0
+      },
+      "ordered_expected_intervals": []
+    },
+    {
+      "question_id": "q_04",
+      "question": "What happens with authorization metadata before canonical timeline alignment?",
+      "expected_insufficient": false,
+      "expected_keywords": ["authorization", "timeline"],
+      "expected_interval": {
+        "start": 0.0,
+        "end": 12.0
+      },
+      "ordered_expected_intervals": [
+        {
+          "start": 0.0,
+          "end": 4.0
+        },
+        {
+          "start": 8.0,
+          "end": 12.0
+        }
+      ]
+    },
+    {
+      "question_id": "q_05",
+      "question": "What temperature was the pizza oven baked at?",
+      "expected_insufficient": true,
+      "expected_keywords": [],
+      "expected_interval": null,
+      "ordered_expected_intervals": []
+    }
+  ]
+}

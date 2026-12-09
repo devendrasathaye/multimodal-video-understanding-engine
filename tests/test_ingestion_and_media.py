@@ -266,11 +266,6 @@ async def test_post_videos_success_creates_manifest_and_artefacts(tmp_path: Path
         response = await client.post(
             "/videos",
             files={"file": ("demo.mp4", b"fake-mp4-data", "video/mp4")},
-            data={
-                "authorized": "true",
-                "rights_holder": "user",
-                "license_type": "cc-by-4.0",
-            },
         )
 
     assert response.status_code == 201

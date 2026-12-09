@@ -15,13 +15,13 @@ dependencies = [
     "pydantic-settings==2.7.1",
     "structlog==24.4.0",
     "python-multipart==0.0.20",
+    "httpx==0.28.1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest==8.3.4",
     "pytest-asyncio==0.25.0",
-    "httpx==0.28.1",
     "ruff==0.8.6",
 ]
 db = [
@@ -31,10 +31,10 @@ db = [
 ]
 worker = [
     "celery==5.4.0",
-    "redis==5.2.1",
+    "redis==6.2.0",
 ]
 media = [
-    "scenedetect[opencv]==0.6.5",
+    "scenedetect==0.6.5",
     "opencv-python-headless==4.10.0.84",
 ]
 audio = [
